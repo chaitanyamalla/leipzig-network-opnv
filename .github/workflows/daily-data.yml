@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [scripts/build_days.py, .github/workflows/daily-data.yml]
+    paths: [scripts/build_days.py, .github/workflows/daily-data.yml, public/data.json]
 permissions:
   contents: write
 concurrency: daily-data
@@ -24,9 +24,15 @@ jobs:
         run: |
           git clone -q --depth 1 --branch daily-data "https://github.com/${GITHUB_REPOSITORY}.git" site || mkdir -p site
           rm -rf site/.git
-          if [ ! -f site/segments.json ]; then
-            python3 -c "import json; d=json.load(open('public/data.json')); json.dump(d['segments'], open('site/segments.json','w'), separators=(',',':'))"
-          fi
+          # route shapes curated on main (public/data.json) always win over the stored ones
+          python3 - <<'PY'
+          import json, os
+          store = json.load(open('site/segments.json')) if os.path.exists('site/segments.json') else {}
+          main = json.load(open('public/data.json'))['segments']
+          store.update(main)
+          json.dump(store, open('site/segments.json', 'w'), separators=(',', ':'))
+          print('segment store', len(store), 'of which from main', len(main))
+          PY
       - name: DELFI GTFS feeds (gtfs.de)
         run: |
           curl -sSfL --retry 3 --max-time 1200 -o nv.zip https://download.gtfs.de/germany/nv_free/latest.zip

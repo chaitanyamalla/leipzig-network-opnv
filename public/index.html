@@ -269,24 +269,75 @@ map.addControl(new maplibregl.NavigationControl({visualizePitch:true}), "bottom-
 
 /* ---------- 3D vehicle models (Three.js instanced boxes) ---------- */
 // Stylised low-poly models, dimensions in metres, forward = +X, up = +Z.
-// LVB yellow tram (3 articulated segments), LVB yellow bus,
-// white S-Bahn Mitteldeutschland train (2 cars, green stripe).
-const PARTS = {
-  tramBody:  {size:[9.6,2.4,2.5],  z:1.75, color:0xffd200, cap:900},
-  tramWin:   {size:[9.0,2.46,0.95],z:2.35, color:0x1c2733, cap:900},
-  tramRoof:  {size:[9.2,2.1,0.35], z:3.15, color:0xb9bec4, cap:900},
-  tramCab:   {size:[0.5,2.3,1.7],  z:1.95, color:0x1c2733, cap:320},
-  tramPant:  {size:[2.6,0.14,0.14],z:3.95, color:0x333a42, cap:320},
-  busBody:   {size:[12,2.55,2.3],  z:1.65, color:0xffd200, cap:520},
-  busWin:    {size:[11.2,2.61,0.95],z:2.25,color:0x1c2733, cap:520},
-  busRoof:   {size:[11.4,2.3,0.3], z:2.95, color:0xe8e8e8, cap:520},
-  busSkirt:  {size:[11.6,2.4,0.55],z:0.42, color:0x2b2f36, cap:520},
-  sbBody:    {size:[25,2.9,3.1],   z:2.15, color:0xf4f6f7, cap:90},
-  sbWin:     {size:[23.5,2.96,1.0],z:2.85, color:0x1c2733, cap:90},
-  sbStripe:  {size:[25.02,2.94,0.55],z:1.55,color:0x009036, cap:90},
-  sbRoof:    {size:[24,2.5,0.4],   z:3.85, color:0x9aa1a8, cap:90},
-  sbCab:     {size:[0.6,2.8,2.2],  z:2.3,  color:0x1c2733, cap:45},
-  headlight: {size:[0.4,1.7,0.45], z:1.15, color:0xffe9a8, cap:700, emissive:0xffca55},
+// Clean low-poly models: each car is ONE solid with rounded ends, painted bands
+// (skirt, body, window band, roof) and a chamfered roof edge. Metres, forward = +X, up = +Z.
+const C = {yellow:[1,0.82,0], glass:[0.12,0.16,0.21], skirt:[0.17,0.19,0.22], roof:[0.80,0.82,0.84],
+           white:[0.95,0.96,0.965], green:[0,0.56,0.21], sbRoof:[0.66,0.69,0.71], grey:[0.25,0.27,0.3]};
+function outline(L, W, rF, rB, n = 7){
+  const hx = L/2, hy = W/2, pts = [];
+  rF = Math.min(rF, hy - 0.01); rB = Math.min(rB, hy - 0.01);
+  const arc = (cx, cy, r, a0, a1) => { for (let k = 0; k <= n; k++){ const a = a0 + (a1 - a0)*k/n; pts.push([cx + r*Math.cos(a), cy + r*Math.sin(a)]); } };
+  arc(hx - rF, -hy + rF, rF, -Math.PI/2, 0); arc(hx - rF, hy - rF, rF, 0, Math.PI/2);
+  arc(-hx + rB, hy - rB, rB, Math.PI/2, Math.PI); arc(-hx + rB, -hy + rB, rB, Math.PI, 1.5*Math.PI);
+  return pts;
+}
+function insetOutline(pts, d){
+  if (!d) return pts;
+  return pts.map((p, i) => {
+    const a = pts[(i - 1 + pts.length) % pts.length], b = pts[(i + 1) % pts.length];
+    let nx = b[1] - a[1], ny = -(b[0] - a[0]); const l = Math.hypot(nx, ny) || 1;   // outward normal (CCW)
+    return [p[0] - nx/l*d, p[1] - ny/l*d];
+  });
+}
+// bands: [z0, z1, colour, inset0, inset1, noseColour?] ; nose = faces within noseDepth of the front
+function buildCar({L, W, rF, rB, bands, top, noseDepth = 0}){
+  const base = outline(L, W, rF, rB), pos = [], col = [], glass = [];
+  const tri = (P, cc, isGlass) => { for (const q of P){ pos.push(q[0], q[1], q[2]); col.push(...cc); glass.push(isGlass ? 1 : 0); } };
+  for (const [z0, z1, cc, i0, i1, nose] of bands){
+    const A = insetOutline(base, i0), B = insetOutline(base, i1);
+    for (let k = 0; k < base.length; k++){
+      const j = (k + 1) % base.length;
+      const front = nose && base[k][0] > L/2 - noseDepth && base[j][0] > L/2 - noseDepth;
+      const cc2 = front ? nose : cc, g = cc2 === C.glass;
+      tri([[A[k][0], A[k][1], z0], [A[j][0], A[j][1], z0], [B[j][0], B[j][1], z1]], cc2, g);
+      tri([[A[k][0], A[k][1], z0], [B[j][0], B[j][1], z1], [B[k][0], B[k][1], z1]], cc2, g);
+    }
+  }
+  const last = bands[bands.length - 1], T = insetOutline(base, last[4]), zt = last[1];
+  const faces = THREE.ShapeUtils.triangulateShape(T.map(p => new THREE.Vector2(p[0], p[1])), []);
+  for (let [i, j, k] of faces){
+    const cz = (T[j][0]-T[i][0])*(T[k][1]-T[i][1]) - (T[j][1]-T[i][1])*(T[k][0]-T[i][0]);
+    if (cz < 0) [j, k] = [k, j];                       // counter-clockwise from above = normal up
+    tri([[T[i][0], T[i][1], zt], [T[j][0], T[j][1], zt], [T[k][0], T[k][1], zt]], top, false);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  g.computeVertexNormals();
+  g.userData.glass = glass;
+  return g;
+}
+const TRAM_BANDS = [[0.28,0.5,C.skirt,0.06,0.06],[0.5,1.05,C.yellow,0,0,C.glass],[1.05,2.45,C.glass,0,0],
+                    [2.45,2.95,C.yellow,0,0],[2.95,3.2,C.yellow,0,0.28]];
+const BUS_BANDS  = [[0.25,0.5,C.skirt,0.05,0.05],[0.5,0.95,C.yellow,0,0,C.glass],[0.95,2.3,C.glass,0,0],
+                    [2.3,2.7,C.yellow,0,0],[2.7,2.95,C.yellow,0,0.22]];
+const SB_BANDS   = [[0.3,0.62,C.skirt,0.06,0.06],[0.62,1.05,C.green,0,0],[1.05,1.6,C.white,0,0,C.glass],
+                    [1.6,2.65,C.glass,0,0],[2.65,3.3,C.white,0,0],[3.3,3.75,C.white,0,0.38]];
+const MODELS = {   // geo builders + instance capacity
+  tramEnd: {cap:520, geo:() => buildCar({L:9.4, W:2.3, rF:1.0, rB:0.25, bands:TRAM_BANDS, top:C.roof, noseDepth:0.7})},
+  tramMid: {cap:300, geo:() => buildCar({L:9.4, W:2.3, rF:0.25, rB:0.25, bands:TRAM_BANDS, top:C.roof})},
+  bus:     {cap:520, geo:() => buildCar({L:12, W:2.55, rF:0.5, rB:0.4, bands:BUS_BANDS, top:C.roof, noseDepth:0.45})},
+  sbEnd:   {cap:120, geo:() => buildCar({L:24.6, W:2.85, rF:1.5, rB:0.3, bands:SB_BANDS, top:C.sbRoof, noseDepth:1.6})},
+  joint:   {cap:900, geo:() => buildCar({L:0.9, W:2.0, rF:0.2, rB:0.2, bands:[[0.4,2.9,C.grey,0,0],[2.9,3.0,C.grey,0,0.1]], top:C.grey})},
+  pant:    {cap:300, geo:() => { const g = new THREE.BoxGeometry(2.2, 0.12, 0.12); g.translate(0, 0, 3.55); return g; }, color:0x333a42},
+  headlight:{cap:700, geo:() => { const g = new THREE.BoxGeometry(0.15, 1.6, 0.3); g.translate(0, 0, 0.85); return g; }, color:0xffe9a8, emissive:0xffca55},
+};
+const SHADOW_MODELS = ["tramEnd", "tramMid", "bus", "sbEnd"];
+// Car layouts: [model, centre offset (m), flipped?] - flipped cars face backwards
+const LAYOUT = {
+  0: {cars:[["tramEnd", 10, false], ["tramMid", 0, false], ["tramEnd", -10, true]], joints:[5, -5], half:4.0, nose:14.8, pant:0},
+  3: {cars:[["bus", 0, false]], joints:[], half:3.0, nose:6.05},
+  2: {cars:[["sbEnd", 12.6, false], ["sbEnd", -12.6, true]], joints:[0], half:9.0, nose:24.95},
 };
 const vehicleLayer = {
   id:"vehicles-3d", type:"custom", renderingMode:"3d",
@@ -296,7 +347,7 @@ const vehicleLayer = {
     this.amb = new THREE.AmbientLight(0xffffff, 0.85);
     this.scene.add(this.amb);
     this.sun = new THREE.DirectionalLight(0xffffff, 0.75);
-    this.sun.position.set(-0.6, -1, 1.4);   // local metres: x east, y south, z up
+    this.sun.position.set(-0.6, 1, 1.4);    // local metres: x east, y north, z up
     this.scene.add(this.sun);
     // Shadows: geometry flattened onto the ground along the sun direction. The
     // stencil lets each pixel be darkened once, so overlapping shadows don't stack.
@@ -306,27 +357,30 @@ const vehicleLayer = {
     this.bldgShadow = new THREE.Mesh(new THREE.BufferGeometry(), this.shadowMat);
     this.bldgShadow.frustumCulled = false; this.bldgShadow.renderOrder = 1; this.bldgShadow.visible = false;
     this.scene.add(this.bldgShadow);
-    this.pools = {};
-    for (const [name, p] of Object.entries(PARTS)){
-      const geo = p.geo === "sphere"
-        ? new THREE.SphereGeometry(1, 14, 10)
-        : new THREE.BoxGeometry(p.size[0], p.size[1], p.size[2]);
-      geo.translate(0, 0, p.z);
-      const mat = new THREE.MeshLambertMaterial({color:p.color,
-        transparent: p.opacity !== undefined, opacity: p.opacity ?? 1,
-        depthTest:true, depthWrite:true,
-        emissive: p.emissive ?? 0x000000});
-      const mesh = new THREE.InstancedMesh(geo, mat, p.cap);
+    this.pools = {}; this.glow = {};
+    this.glowMat = new THREE.MeshBasicMaterial({color:0xffd27a, transparent:true, opacity:0, depthWrite:false});
+    for (const [name, m] of Object.entries(MODELS)){
+      const geo = m.geo();
+      const mat = m.color !== undefined
+        ? new THREE.MeshLambertMaterial({color:m.color, emissive:m.emissive ?? 0x000000})
+        : new THREE.MeshLambertMaterial({vertexColors:true});
+      const mesh = new THREE.InstancedMesh(geo, mat, m.cap);
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      mesh.frustumCulled = false;
-      mesh.renderOrder = 10;
-      mesh.count = 0;
-      this.scene.add(mesh);
-      this.pools[name] = mesh;
+      mesh.frustumCulled = false; mesh.renderOrder = 10; mesh.count = 0;
+      this.scene.add(mesh); this.pools[name] = mesh;
+      if (geo.userData.glass && geo.userData.glass.some(Boolean)){
+        // lit windows at night: the glass faces again, unlit and warm, sharing the instance matrices
+        const gp = geo.attributes.position.array, keep = [];
+        geo.userData.glass.forEach((on, i) => { if (on) keep.push(gp[3*i], gp[3*i+1], gp[3*i+2]); });
+        const gg = new THREE.BufferGeometry(); gg.setAttribute("position", new THREE.Float32BufferAttribute(keep, 3));
+        const gm = new THREE.InstancedMesh(gg, this.glowMat, m.cap);
+        gm.instanceMatrix = mesh.instanceMatrix; gm.frustumCulled = false; gm.renderOrder = 11; gm.count = 0;
+        this.scene.add(gm); this.glow[name] = gm;
+      }
     }
     this.shadowPools = {};
-    for (const name of ["tramBody","busBody","sbBody"]){
-      const sm = new THREE.InstancedMesh(this.pools[name].geometry, this.shadowMat, PARTS[name].cap);
+    for (const name of SHADOW_MODELS){
+      const sm = new THREE.InstancedMesh(this.pools[name].geometry, this.shadowMat, MODELS[name].cap);
       sm.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       sm.frustumCulled = false; sm.renderOrder = 2; sm.count = 0;
       this.scene.add(sm); this.shadowPools[name] = sm;
@@ -350,17 +404,17 @@ const vehicleLayer = {
     const m0 = o.meterInMercatorCoordinateUnits();
     const counts = {};
     for (const name in this.pools) counts[name] = 0;
-    const shadowCounts = {tramBody:0, busBody:0, sbBody:0};
+    const shadowCounts = Object.fromEntries(SHADOW_MODELS.map(n => [n, 0]));
     applyAtmosphereToScene(this);
     const castShadows = atm.shadow > 0.02;
-    if (castShadows) this.P.set(1,0,atm.sx,0, 0,1,atm.sy,0, 0,0,0,0.05, 0,0,0,1);
+    if (castShadows) this.P.set(1,0,atm.sx,0, 0,1,-atm.sy,0, 0,0,0,0.05, 0,0,0,1);
     // exaggerate a little when zoomed out so models stay readable
     const zoomScale = vehicleScale();
     const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(),
           e = new THREE.Euler(), v = new THREE.Vector3(), sc = new THREE.Vector3();
     const put = (part, lon, lat, bearingDeg, altM=0, scaleXYZ=null) => {
       const pool = this.pools[part];
-      if (!pool || counts[part] >= PARTS[part].cap) return;
+      if (!pool || counts[part] >= MODELS[part].cap) return;
       const rad = bearingDeg * Math.PI/180;
       const mx = (lon + 180) / 360;
       const sinLat = Math.sin(lat * Math.PI/180);
@@ -368,41 +422,27 @@ const vehicleLayer = {
       const meter = 1 / (2*Math.PI*6378137*Math.cos(lat*Math.PI/180));
       const k = meter / m0;                  // ~1: local metre scale vs. the origin's
       const s = k * zoomScale;
-      e.set(0, 0, rad - Math.PI/2);
+      e.set(0, 0, Math.PI/2 - rad);
       q.setFromEuler(e);
-      v.set((mx - o.x) / m0, (my - o.y) / m0, (altM + 0.35) * k);
+      v.set((mx - o.x) / m0, -(my - o.y) / m0, (altM + 0.02) * k);
       if (scaleXYZ) sc.set(k*scaleXYZ[0], k*scaleXYZ[1], k*scaleXYZ[2]);
       else sc.set(s, s, s);
       m4.compose(v, q, sc);
       pool.setMatrixAt(counts[part]++, m4);
       const sp = castShadows && this.shadowPools[part];
-      if (sp && shadowCounts[part] < PARTS[part].cap){
+      if (sp && shadowCounts[part] < MODELS[part].cap){
         this.sm4.copy(m4).premultiply(this.P);
         sp.setMatrixAt(shadowCounts[part]++, this.sm4);
       }
     };
-    // Place a part at an arc-length offset along the vehicle's routed
-    // polyline, so articulated segments follow curves instead of swinging
-    // on a straight line through buildings. Offsets scale with the model.
-    if (!this.smooth) this.smooth = new Map();
-    // Heading easing per second, not per frame (same feel at 60 and 120 Hz);
-    // forget old headings after a scrub so vehicles don't spin into place.
-    const alpha = dtR > 0 ? 1 - Math.pow(0.8, dtR * 60) : 1;
-    if (this.lastT !== undefined && Math.abs(state.t - this.lastT) > Math.max(5, state.speed * 0.3))
-      this.smooth.clear();
-    if (this.smooth.size > 6000) this.smooth.clear();
-    this.lastT = state.t;
-    const putArc = (part, veh, offsetM) => {
-      const p = pointAtDist(veh.seg, veh.dist + offsetM*zoomScale, veh.lateral);
-      const key = veh.id + ":" + offsetM;
-      let b = this.smooth.get(key);
-      if (b === undefined) b = p.bearing;
-      else {
-        let d = ((p.bearing - b + 540) % 360) - 180;
-        b = (b + d * alpha + 360) % 360;
-      }
-      this.smooth.set(key, b);
-      put(part, p.lon, p.lat, b);
+    // Each car hangs between two bogie points on the trip's path (across stop
+    // boundaries too), so cars stay coupled, never stack up, and share the track's heading.
+    const placeCar = (model, veh, centre, half, flip) => {
+      const f = pointOnTrip(veh, (centre + half)*zoomScale), r = pointOnTrip(veh, (centre - half)*zoomScale);
+      let brg = bearingOf([r.lon, r.lat], [f.lon, f.lat]);
+      if (flip) brg = (brg + 180) % 360;
+      put(model, (f.lon + r.lon)/2, (f.lat + r.lat)/2, brg);
+      return brg;
     };
     const badgeItems = [];
     for (const veh of state.vehicles){
@@ -411,30 +451,23 @@ const vehicleLayer = {
       if (live){ veh.seg = live.seg; veh.dist = live.dist;
                  veh.lateral = live.lateral; veh.tunnel = live.tunnel;
                  badgeItems.push({veh, lon:live.lon, lat:live.lat}); }
-      if (veh.type === 0){
-        for (const off of [-10.1, 0, 10.1]){
-          putArc("tramBody", veh, off); putArc("tramWin", veh, off); putArc("tramRoof", veh, off);
-        }
-        putArc("tramCab", veh, 15.0); putArc("tramPant", veh, -3);
-        if (atm.lightsOn) putArc("headlight", veh, 15.4);
-      } else if (veh.type === 3){
-        for (const part of ["busBody","busWin","busRoof","busSkirt"]) putArc(part, veh, 0);
-        if (atm.lightsOn) putArc("headlight", veh, 6.2);
-      } else if (veh.tunnel){
-        // underground: number pill only, no 3D model
-      } else {
-        for (const off of [-13.2, 13.2]){
-          putArc("sbBody", veh, off); putArc("sbWin", veh, off);
-          putArc("sbStripe", veh, off); putArc("sbRoof", veh, off);
-        }
-        putArc("sbCab", veh, 26.2);
-        if (atm.lightsOn) putArc("headlight", veh, 26.6);
-      }
+      if (!live || veh.tunnel) continue;          // underground S-Bahn: number pill only
+      veh.si = live.si;
+      const lay = LAYOUT[veh.type] || LAYOUT[3];
+      let frontBrg = 0;
+      lay.cars.forEach(([model, centre, flip], n) => {
+        const b = placeCar(model, veh, centre, lay.half, flip);
+        if (n === 0) frontBrg = b;
+      });
+      for (const j of lay.joints) placeCar("joint", veh, j, 0.6, false);
+      if (lay.pant !== undefined) placeCar("pant", veh, lay.pant, 1.0, false);
+      if (atm.lightsOn) placeCar("headlight", veh, lay.nose, 0.3, false);
     }
     for (const [name, pool] of Object.entries(this.pools)){
       pool.count = counts[name];
       pool.instanceMatrix.needsUpdate = true;
     }
+    for (const [name, gm] of Object.entries(this.glow)) gm.count = atm.windows > 0.02 ? counts[name] : 0;
     for (const [name, sp] of Object.entries(this.shadowPools)){
       sp.count = castShadows ? shadowCounts[name] : 0;
       sp.instanceMatrix.needsUpdate = true;
@@ -448,13 +481,13 @@ const vehicleLayer = {
         bs.geometry.setAttribute("position", new THREE.BufferAttribute(bldgShadowData.pos, 3));
         bldgShadowData.dirty = false;
       }
-      bs.position.set((bo.x - o.x)/m0, (bo.y - o.y)/m0, 0);
+      bs.position.set((bo.x - o.x)/m0, -(bo.y - o.y)/m0, 0);
       const ks = bo.m / m0; bs.scale.set(ks, ks, 1);
       bs.updateMatrix();
     }
     this.camera.projectionMatrix = new THREE.Matrix4().fromArray(matrix)
       .multiply(new THREE.Matrix4().makeTranslation(o.x, o.y, 0))
-      .multiply(new THREE.Matrix4().makeScale(m0, m0, m0));
+      .multiply(new THREE.Matrix4().makeScale(m0, -m0, m0));      // local y = north (right-handed)
     this.renderer.resetState();
     if (castShadows) this.renderer.clearStencil();
     this.renderer.render(this.scene, this.camera);
@@ -545,10 +578,10 @@ function applyAtmosphereToScene(L){
   L.sun.intensity = 0.8*sunUp*(1 - 0.75*atm.wet);
   L.sun.color.setRGB(...mixRGB([1,1,1], [1,0.78,0.56], atm.golden));
   const a = atm.az*rad, e = Math.max(atm.alt, 4)*rad;
-  L.sun.position.set(Math.sin(a)*Math.cos(e), -Math.cos(a)*Math.cos(e), Math.sin(e));
+  L.sun.position.set(Math.sin(a)*Math.cos(e), Math.cos(a)*Math.cos(e), Math.sin(e));
   L.shadowMat.opacity = 0.34*atm.shadow;
   const w = atm.windows*0.85;
-  for (const n of ["tramWin","busWin","sbWin"]) L.pools[n].material.emissive.setRGB(w, 0.78*w, 0.42*w);
+  L.glowMat.opacity = w;
 }
 // Building shadows: each extruded footprint swept along the sun direction (convex hull),
 // rebuilt when the sun has moved, the map has moved, or new tiles arrived.
@@ -591,9 +624,9 @@ function maybeRebuildShadows(){
       const pts = []; let far = false;
       for (const q of ring){
         const mc = maplibregl.MercatorCoordinate.fromLngLat({lng:q[0], lat:q[1]}, 0);
-        const x = (mc.x - o.x)/m0, y = (mc.y - o.y)/m0;
+        const x = (mc.x - o.x)/m0, y = -(mc.y - o.y)/m0;
         if (Math.abs(x) > R || Math.abs(y) > R){ far = true; break; }
-        pts.push([x, y], [x + atm.sx*h, y + atm.sy*h]);
+        pts.push([x, y], [x + atm.sx*h, y - atm.sy*h]);
       }
       if (far) continue;
       const hull = convexHull(pts);
@@ -684,7 +717,7 @@ const BADGE_MINZOOM = 12.6;
 let badgeHits = [], modelHits = [], lastPaintT = null;
 // Models are true size once 3D buildings appear (z>=14); only exaggerated when zoomed far out.
 function vehicleScale(){ return Math.min(1.9, Math.max(1.0, Math.pow(2, 14 - map.getZoom()))); }
-const HALF_LEN = {0:15.5, 2:26.5, 3:6.2};   // metres, nose to centre
+const HALF_LEN = {0:14.8, 2:25, 3:6.1};   // metres, nose to centre
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 // Keep the info card attached to its vehicle/stop (like a map popup).
 function positionCard(){
@@ -747,7 +780,7 @@ function drawBadges(items){
       const v = p.it.veh;
       if (v.tunnel || !v.seg) continue;
       const half = HALF_LEN[v.type] * zs;
-      const f = pointAtDist(v.seg, v.dist + half, v.lateral), r = pointAtDist(v.seg, v.dist - half, v.lateral);
+      const f = pointOnTrip(v, half), r = pointOnTrip(v, -half);
       const F = map.project([f.lon, f.lat]), Rr = map.project([r.lon, r.lat]);
       const pxPerM = Math.max(0.2, Math.hypot(F.x - Rr.x, F.y - Rr.y) / (2*half));
       modelHits.push({id:v.id, ax:F.x, ay:F.y, bx:Rr.x, by:Rr.y,
@@ -1108,7 +1141,7 @@ function segmentFor(cur, nxt){
     const i = near(A), j = near(B);
     let mid = TUNNEL_LINE.slice(Math.min(i,j), Math.max(i,j)+1);
     if (i > j) mid = [...mid].reverse();
-    const use = [A, ...mid.slice(1, -1), B];
+    const use = roundCorners([A, ...mid.slice(1, -1), B], 120);
     const cum=[0]; for (let k=1;k<use.length;k++) cum.push(cum[k-1]+distM(use[k-1],use[k]));
     segCache.set(key,{pts:use,cum,total:cum[cum.length-1]||1});
   }
@@ -1118,17 +1151,92 @@ function segmentFor(cur, nxt){
     const fwd = state.data.segments?.[key];
     const rev = !fwd && state.data.segments?.[revKey];
     let pts = fwd || (rev ? [...rev].reverse() : [[cur[2],cur[3]],[nxt[2],nxt[3]]]);
-    // Some routed sections start/end up to ~100 m from the stop (road snapping);
-    // join them to the stop so consecutive sections meet and vehicles never jump.
+    // Older routes start/end with a leg out to the platform point beside the track;
+    // vehicles stop on the track instead (no spike at every stop).
     const A = [cur[2],cur[3]], B = [nxt[2],nxt[3]];
-    if (distM(A, pts[0]) > 3) pts = [A, ...pts];
-    if (distM(B, pts[pts.length-1]) > 3) pts = [...pts, B];
+    if (pts.length > 3 && distM(A, pts[0]) < 0.5 && distM(pts[0], pts[1]) > 0.5) pts = pts.slice(1);
+    if (pts.length > 3 && distM(B, pts[pts.length-1]) < 0.5 && distM(pts[pts.length-1], pts[pts.length-2]) > 0.5) pts = pts.slice(0, -1);
+    pts = roundCorners(pts, 18);
     const cum = [0];
     for (let i=1;i<pts.length;i++) cum.push(cum[i-1] + distM(pts[i-1], pts[i]));
     seg = {pts, cum, total: cum[cum.length-1] || 1};
     segCache.set(key, seg);
   }
   return seg;
+}
+// Replace sharp polyline corners with short curves (radius up to R metres), so
+// vehicles turn smoothly instead of snapping at every vertex.
+function roundCorners(pts, R = 18){
+  if (pts.length < 3) return pts;
+  const kx = 111320*Math.cos(pts[0][1]*Math.PI/180), ky = 110540;
+  const out = [pts[0]];
+  for (let k = 1; k < pts.length - 1; k++){
+    const A = pts[k-1], B = pts[k], Cc = pts[k+1];
+    const v1x = (B[0]-A[0])*kx, v1y = (B[1]-A[1])*ky, v2x = (Cc[0]-B[0])*kx, v2y = (Cc[1]-B[1])*ky;
+    const L1 = Math.hypot(v1x, v1y), L2 = Math.hypot(v2x, v2y);
+    if (L1 < 0.3 || L2 < 0.3){ out.push(B); continue; }
+    const th = Math.acos(Math.max(-1, Math.min(1, (v1x*v2x + v1y*v2y)/(L1*L2))));
+    if (th < 0.04 || th > 2.6){ out.push(B); continue; }
+    const c = Math.min(R*Math.tan(th/2), 0.45*L1, 0.45*L2);
+    const P1 = [B[0] - (B[0]-A[0])*c/L1, B[1] - (B[1]-A[1])*c/L1];
+    const P2 = [B[0] + (Cc[0]-B[0])*c/L2, B[1] + (Cc[1]-B[1])*c/L2];
+    const n = Math.max(2, Math.min(8, Math.ceil(th/0.2)));
+    for (let m = 0; m <= n; m++){
+      const t = m/n, u = 1 - t;
+      out.push([u*u*P1[0] + 2*u*t*B[0] + t*t*P2[0], u*u*P1[1] + 2*u*t*B[1] + t*t*P2[1]]);
+    }
+  }
+  out.push(pts[pts.length-1]);
+  return out;
+}
+function withCum(pts){
+  const cum = [0];
+  for (let i = 1; i < pts.length; i++) cum.push(cum[i-1] + distM(pts[i-1], pts[i]));
+  return {pts, cum, total: cum[cum.length-1] || 1};
+}
+// Section i of a trip, stitched to where section i-1 ended, so the path is continuous.
+function tripSeg(trip, i){
+  const cache = trip._segs || (trip._segs = []);
+  if (cache[i]) return cache[i];
+  const st = trip.stops, base = segmentFor(st[i], st[i+1]);
+  let seg = base;
+  if (i > 0){
+    const prevEnd = segmentFor(st[i-1], st[i]).pts.at(-1);
+    if (distM(prevEnd, base.pts[0]) > 0.5){
+      // join at prevEnd's closest point on this section (within its first 60 m),
+      // dropping any bit behind it, so the path never runs back on itself
+      let best = {d:Infinity, k:0, q:base.pts[0]};
+      const kx = 111320*Math.cos(prevEnd[1]*Math.PI/180), ky = 110540;
+      for (let k = 0; k < base.pts.length - 1 && base.cum[k] < 60; k++){
+        const A = base.pts[k], B = base.pts[k+1];
+        const vx = (B[0]-A[0])*kx, vy = (B[1]-A[1])*ky, L2 = vx*vx + vy*vy;
+        const f = L2 ? Math.max(0, Math.min(1, (((prevEnd[0]-A[0])*kx)*vx + ((prevEnd[1]-A[1])*ky)*vy)/L2)) : 0;
+        const q = [A[0] + (B[0]-A[0])*f, A[1] + (B[1]-A[1])*f], d = distM(prevEnd, q);
+        if (d < best.d) best = {d, k, q};
+      }
+      const rest = base.pts.slice(best.k + 1);
+      const pts = best.d < 25 ? [prevEnd, best.q, ...rest].filter((p, n, a) => n === 0 || distM(p, a[n-1]) > 0.3)
+                              : [prevEnd, ...base.pts];
+      seg = withCum(roundCorners(pts, 18));
+    }
+  }
+  return (cache[i] = seg);
+}
+// A point at `off` metres from the vehicle centre along its trip, crossing stops;
+// beyond the trip's first/last stop it continues straight on.
+function pointOnTrip(veh, off){
+  const trip = veh.trip, last = trip.stops.length - 2;
+  let i = veh.si ?? 0, d = veh.dist + off, seg = tripSeg(trip, i);
+  while (d < 0 && i > 0){ i--; seg = tripSeg(trip, i); d += seg.total; }
+  while (d > seg.total && i < last){ d -= seg.total; i++; seg = tripSeg(trip, i); }
+  if (d < 0 || d > seg.total){
+    const atEnd = d > 0, e0 = atEnd ? seg.total : 0, over = atEnd ? d - seg.total : -d;
+    const p = rawPointAtDist(seg, e0), q = rawPointAtDist(seg, atEnd ? e0 - 8 : e0 + 8);
+    const L = distM(p, q) || 1;
+    return {lon: p[0] + (p[0]-q[0])/L*over, lat: p[1] + (p[1]-q[1])/L*over};
+  }
+  if (!veh.lateral){ const p = rawPointAtDist(seg, d); return {lon:p[0], lat:p[1]}; }
+  return pointAtDist(seg, d, veh.lateral);
 }
 function rawPointAtDist(seg, d){
   d = Math.min(seg.total, Math.max(0, d));
@@ -1214,18 +1322,18 @@ function positionAt(trip, t){
   const tunnel = type===2 && TUNNEL_STOPS.has(cur[4]) &&
                  (!nxt || TUNNEL_STOPS.has(nxt[4]));
   if (t <= cur[1] || i === st.length-1){
-    const seg = nxt ? segmentFor(cur, nxt) : segmentFor(st[i-1], cur);
+    const si = nxt ? i : i-1, seg = tripSeg(trip, si);
     const dist = nxt ? 0 : seg.total;
     const p = pointAtDist(seg, dist, lateral);
-    return {...p, seg, dist, lateral, tunnel, atStop:cur[4],
+    return {...p, seg, si, dist, lateral, tunnel, atStop:cur[4],
             next:nxt?.[4], nextArr:nxt?.[5] ?? nxt?.[0]};
   }
-  const seg = segmentFor(cur, nxt);
+  const seg = tripSeg(trip, i);
   const span = nxt[0]-cur[1];
   const x = span>0 ? ease(Math.min(1,(t-cur[1])/span)) : 1;
   const dist = x * seg.total;
   const p = pointAtDist(seg, dist, lateral);
-  return {...p, seg, dist, lateral, tunnel, atStop:null,
+  return {...p, seg, si:i, dist, lateral, tunnel, atStop:null,
           next:nxt[4], nextArr:nxt[5] ?? nxt[0]};
 }
 
@@ -1328,7 +1436,7 @@ function renderVehicles(ts, dt){
     if (r.type===0) nTram++; else if (r.type===2) nTrain++; else nBus++;
     const inView = pos.lon>view.w && pos.lon<view.e && pos.lat>view.s && pos.lat<view.n;
     if (!inView) continue;
-    vehicles.push({id:trip.id, trip, type:r.type, seg:pos.seg, dist:pos.dist,
+    vehicles.push({id:trip.id, trip, type:r.type, seg:pos.seg, si:pos.si, dist:pos.dist,
                    lateral:pos.lateral, tunnel:pos.tunnel});
     if (state.selected?.id === trip.id) updateCard(trip, pos);
   }
@@ -1344,7 +1452,7 @@ function select(trip){
   $("followBtn").textContent = "Follow vehicle";
   const coords = [];
   for (let i=0;i<trip.stops.length-1;i++){
-    const seg = segmentFor(trip.stops[i], trip.stops[i+1]);
+    const seg = tripSeg(trip, i);
     for (const p of seg.pts){
       const last = coords[coords.length-1];
       if (!last || last[0]!==p[0] || last[1]!==p[1]) coords.push(p);
