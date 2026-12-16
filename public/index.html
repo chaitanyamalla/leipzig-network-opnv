@@ -51,6 +51,8 @@
   .veh .tunnel-tag{display:none;font-size:9px;font-weight:700;color:#fff;background:rgba(20,30,45,.78);
     border-radius:999px;padding:2px 6px;margin-top:2px;white-space:nowrap}
   .veh.tunnel .tunnel-tag{display:block}
+  .linechip{display:inline-block;color:#fff;font-weight:800;font-size:12px;
+    border-radius:999px;padding:3px 9px;margin:2px 1px}
   .landmark{pointer-events:none;text-align:center;transform:translate(-50%,-100%)}
   .landmark .pin{display:inline-block;width:8px;height:8px;border-radius:50%;background:#7c3aed;
     border:2px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.4)}
@@ -67,21 +69,27 @@
   body.night #about p,body.night #card p,body.night #layers label{color:#c3d0df}
   .maplibregl-ctrl-attrib{font-size:10px}
   @media(max-width:700px){
-    #head{top:10px;left:10px;max-width:calc(100% - 20px);padding:10px 12px}
-    #head h1{font-size:20px;display:inline}
-    #head .sub{display:inline;margin-left:8px;font-size:12px}
-    #head .badge{margin-top:6px}
-    #camera{max-width:128px}
-    #modes{top:auto;bottom:198px;right:10px;flex-direction:row;padding:6px;gap:6px}
-    .mode{min-width:0;padding:6px 8px}.mode b{font-size:13px}.mode span{display:none}
+    #head{top:8px;left:8px;max-width:calc(100% - 16px);padding:8px 10px;border-radius:12px}
+    #head h1{font-size:17px;display:inline}
+    #head .sub{display:none}
+    #head .badge{margin-top:4px;font-size:9px;padding:3px 7px}
+    #head button.ctl,#head select{padding:5px 8px;font-size:13px;border-radius:8px}
+    #camera{max-width:112px}
+    #modes{top:auto;bottom:168px;right:8px;flex-direction:row;padding:5px;gap:5px;border-radius:12px}
+    .mode{min-width:0;padding:4px 8px}.mode b{font-size:12px}.mode>span{display:none}
     #about,#layers{top:148px;left:10px;width:calc(100% - 20px)}
-    #card{bottom:232px;width:calc(100% - 20px);right:10px;left:10px}
-    #controls{bottom:10px;width:calc(100% - 20px);padding:10px 12px 8px}
-    #clock{font-size:17px;min-width:78px}
+    #card{bottom:218px;max-height:46vh;overflow:auto;width:calc(100% - 16px);right:8px;left:8px;padding:10px 12px}
+    #controls{bottom:8px;width:calc(100% - 16px);padding:8px 10px 6px;border-radius:12px}
+    #row{gap:6px}
+    #controls button.ctl{padding:5px 8px;font-size:13px;border-radius:8px}
+    #play{width:38px;height:32px;font-size:14px}
+    #hist{height:22px;margin-top:4px}
+    .ticks{font-size:9px}
+    #clock{font-size:15px;min-width:68px}
     #date{display:none}
     .veh .pill{font-size:10px;padding:4px 6px}
     .landmark .name{font-size:10px}
-    .maplibregl-ctrl-bottom-right{bottom:238px}
+    .maplibregl-ctrl-bottom-right{bottom:208px}
   }
 </style>
 </head>
@@ -281,10 +289,12 @@ const vehicleLayer = {
       geo.translate(0, 0, p.z);
       const mat = new THREE.MeshLambertMaterial({color:p.color,
         transparent: p.opacity !== undefined, opacity: p.opacity ?? 1,
+        depthTest:false, depthWrite:false,
         emissive: p.emissive ?? 0x000000});
       const mesh = new THREE.InstancedMesh(geo, mat, p.cap);
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       mesh.frustumCulled = false;
+      mesh.renderOrder = 10;
       mesh.count = 0;
       this.scene.add(mesh);
       this.pools[name] = mesh;
@@ -454,6 +464,9 @@ function addMapLayers(){
       paint:{"line-color":"#c8102e","line-width":["interpolate",["linear"],["zoom"],11,1,14,2.2,16,3],
              "line-opacity":0.55},
       layout:{"line-cap":"round","line-join":"round"}}, labelLayer);
+    map.addLayer({id:"stops-hit",type:"circle",source:"network",
+      filter:["==",["get","kind"],"stop"], minzoom:12.8,
+      paint:{"circle-radius":14,"circle-color":"#000","circle-opacity":0}});
     map.addLayer({id:"stops",type:"circle",source:"network",
       filter:["==",["get","kind"],"stop"], minzoom:12.8,
       paint:{"circle-radius":["interpolate",["linear"],["zoom"],12.8,2,15,3.6,17,5],
@@ -500,6 +513,7 @@ map.on("load", async () => {
     `${state.data.trips.length.toLocaleString()} tram, bus and S-Bahn trips through the ` +
     `the whole city of Leipzig, border to border, on ${state.data.meta.date_label}. ${state.data.meta.note}` +
     (total ? ` ${routed} of ${total} stop-to-stop sections follow real track/road geometry.` : "");
+  buildStopIndex();
   addMapLayers();
   drawHistogram();
   $("loading").remove();
@@ -542,7 +556,10 @@ function segmentFor(cur, nxt){
   }
   let seg = segCache.get(key);
   if (!seg){
-    const pts = state.data.segments?.[key] || [[cur[2],cur[3]],[nxt[2],nxt[3]]];
+    const revKey = `${nxt[2].toFixed(5)},${nxt[3].toFixed(5)}>${cur[2].toFixed(5)},${cur[3].toFixed(5)}`;
+    const fwd = state.data.segments?.[key];
+    const rev = !fwd && state.data.segments?.[revKey];
+    const pts = fwd || (rev ? [...rev].reverse() : [[cur[2],cur[3]],[nxt[2],nxt[3]]]);
     const cum = [0];
     for (let i=1;i<pts.length;i++) cum.push(cum[i-1] + distM(pts[i-1], pts[i]));
     seg = {pts, cum, total: cum[cum.length-1] || 1};
@@ -603,6 +620,41 @@ function positionAt(trip, t){
           next:nxt[4], nextArr:nxt[0]};
 }
 
+const stopIndex = new Map();
+function buildStopIndex(){
+  for (const trip of state.data.trips){
+    const r = routeOf(trip);
+    for (const s of trip.stops){
+      let e = stopIndex.get(s[4]);
+      if (!e){ e = {name:s[4], lon:s[2], lat:s[3], lines:new Map(), deps:[]};
+               stopIndex.set(s[4], e); }
+      e.lines.set(r.type + ":" + r.name, {type:r.type, name:r.name, color:colorOf(trip)});
+      if (s[1] > trip.stops[0][1] || s === trip.stops[0])
+        e.deps.push({t:s[1], line:r.name, type:r.type, headsign:trip.headsign,
+                     color:colorOf(trip)});
+    }
+  }
+  for (const e of stopIndex.values()) e.deps.sort((a,b)=>a.t-b.t);
+}
+let selectedStop = null;
+function showStop(name){
+  const e = stopIndex.get(name);
+  if (!e) return;
+  selectedStop = e; state.selected = null; state.follow = false;
+  map.getSource("route-line")?.setData({type:"FeatureCollection",features:[]});
+  $("card").style.display = "block";
+  $("followBtn").style.display = "none";
+  $("cardTitle").textContent = "🚏 " + e.name;
+  const lines = [...e.lines.values()]
+    .sort((a,b)=>a.type-b.type || a.name.localeCompare(b.name,undefined,{numeric:true}))
+    .map(l=>`<span class="linechip" style="background:${l.color}">${l.name}</span>`).join(" ");
+  $("cardBody").innerHTML = lines;
+  const next = e.deps.filter(d=>d.t >= state.t).slice(0,6);
+  $("cardNext").innerHTML = next.length
+    ? "<b>Next departures</b> (scheduled)<br>" + next.map(d=>
+        `${fmt(d.t).slice(0,5)} · ${modeName(d.type)} ${d.line} → ${d.headsign}`).join("<br>")
+    : "No more departures today.";
+}
 function routeOf(trip){ return state.data.routes[trip.route]; }
 function modeName(type){ return type===0 ? "Tram" : type===2 ? "S-Bahn" : "Bus"; }
 function colorOf(trip){
@@ -681,7 +733,8 @@ function renderVehicles(ts, dt){
 }
 
 function select(trip){
-  state.selected = trip; state.follow = false;
+  state.selected = trip; state.follow = false; selectedStop = null;
+  $("followBtn").style.display = "";
   $("followBtn").textContent = "Follow vehicle";
   const coords = [];
   for (let i=0;i<trip.stops.length-1;i++){
@@ -713,7 +766,7 @@ function updateCard(trip, pos){
     : `Next stop ${pos.next} · ${fmt(pos.nextArr).slice(0,5)}`;
 }
 function deselect(){
-  state.selected = null; state.follow = false;
+  state.selected = null; state.follow = false; selectedStop = null;
   $("card").style.display = "none";
   map.getSource("route-line")?.setData({type:"FeatureCollection",features:[]});
 }
@@ -756,7 +809,7 @@ $("opt3d").onchange = e => {
 };
 $("optStops").onchange = e => {
   state.opts.stops = e.target.checked;
-  for (const id of ["tram-lines","stops"])
+  for (const id of ["tram-lines","stops","stops-hit"])
     if (map.getLayer(id)) map.setLayoutProperty(id,"visibility",e.target.checked?"visible":"none");
   if (e.target.checked) addMapLayers();
 };
@@ -813,7 +866,36 @@ $("followBtn").onclick = () => {
     if (pos) map.flyTo({center:[pos.lon,pos.lat], zoom:16.2, pitch:60, duration:1200});
   }
 };
-map.on("click", e => { if (!e.originalEvent.target.closest(".veh")) deselect(); });
+map.on("click", e => {
+  if (e.originalEvent.target.closest(".veh")) return;
+  // nearest stop within 38 px wins (reliable on touch + pitched map)
+  let best=null, bd=38;
+  for (const s of stopIndex.values()){
+    const p = map.project([s.lon,s.lat]);
+    const d = Math.hypot(p.x-e.point.x, p.y-e.point.y);
+    if (d<bd){ bd=d; best=s; }
+  }
+  if (best && map.getZoom()>=12.8 && state.opts.stops) showStop(best.name);
+  else deselect();
+});
+for (const layerId of ["stops-hit","route-stops"]){
+  map.on("click", layerId, e => {
+    const f = e.features?.[0];
+    if (!f) return;
+    if (f.properties.name) showStop(f.properties.name);
+    else {
+      const [lon,lat] = f.geometry.coordinates;
+      let best=null, bd=1e9;
+      for (const s of stopIndex.values()){
+        const d = distM([lon,lat],[s.lon,s.lat]);
+        if (d<bd){ bd=d; best=s; }
+      }
+      if (best && bd<60) showStop(best.name);
+    }
+  });
+  map.on("mouseenter", layerId, () => map.getCanvas().style.cursor = "pointer");
+  map.on("mouseleave", layerId, () => map.getCanvas().style.cursor = "");
+}
 setInterval(drawHistogram, 4000);
 </script>
 </body>
