@@ -131,8 +131,6 @@
   <label><input type="checkbox" id="opt3d" checked> 3D buildings</label>
   <label><input type="checkbox" id="optStops" checked> Stops &amp; tram lines</label>
   <label><input type="checkbox" id="optLandmarks" checked> Landmarks</label>
-  <label><input type="checkbox" id="optWater" checked> Colourful water</label>
-  <label><input type="checkbox" id="optRivers" checked> Animated rivers</label>
   <label><input type="checkbox" id="optNight"> Night mode</label>
 </section>
 
@@ -245,9 +243,10 @@ const TUNNEL_LINE = [[12.38043,51.34569],[12.3765,51.3432],[12.37465,51.34063],
 
 const map = new maplibregl.Map({
   container:"map",
+  pixelRatio: Math.min(window.devicePixelRatio || 1, 1.6),
   style:STYLES.colour,
   ...CAMERAS.centre,
-  attributionControl:{compact:true},
+  attributionControl:{compact:true}, fadeDuration:0,
 });
 map.addControl(new maplibregl.NavigationControl({visualizePitch:true}), "bottom-right");
 
@@ -315,11 +314,14 @@ const vehicleLayer = {
       const pool = this.pools[part];
       if (!pool || counts[part] >= PARTS[part].cap) return;
       const rad = bearingDeg * Math.PI/180;
-      const mc = maplibregl.MercatorCoordinate.fromLngLat([lon, lat], altM + 0.35);
-      const s = mc.meterInMercatorCoordinateUnits() * zoomScale;
+      const mx = (lon + 180) / 360;
+      const sinLat = Math.sin(lat * Math.PI/180);
+      const my = 0.5 - 0.25 * Math.log((1+sinLat)/(1-sinLat)) / Math.PI;
+      const meter = 1 / (2*Math.PI*6378137*Math.cos(lat*Math.PI/180));
+      const s = meter * zoomScale;
       e.set(0, 0, rad - Math.PI/2);
       q.setFromEuler(e);
-      v.set(mc.x, mc.y, mc.z);
+      v.set(mx, my, (altM + 0.35) * meter);
       if (scaleXYZ) sc.set(s*scaleXYZ[0]/zoomScale, s*scaleXYZ[1]/zoomScale, s*scaleXYZ[2]/zoomScale);
       else sc.set(s, s, s);
       m4.compose(v, q, sc);
@@ -360,7 +362,7 @@ const vehicleLayer = {
     this.camera.projectionMatrix = new THREE.Matrix4().fromArray(matrix);
     this.renderer.resetState();
     this.renderer.render(this.scene, this.camera);
-    this.map.triggerRepaint();
+    if (state.playing) this.map.triggerRepaint();
   },
 };
 
@@ -414,13 +416,13 @@ function addMapLayers(){
   if (hasVector && state.opts.buildings3d && !map.getLayer("3d-buildings")){
     map.addLayer({
       id:"3d-buildings", type:"fill-extrusion", source:"openmaptiles",
-      "source-layer":"building", minzoom:13,
+      "source-layer":"building", minzoom:13.5,
       filter:["!=",["get","hide_3d"],true],
       paint:{
         "fill-extrusion-color": state.opts.night ? "#3d4a61" : "#ddd3c2",
         "fill-extrusion-height":["coalesce",["get","render_height"],8],
         "fill-extrusion-base":["coalesce",["get","render_min_height"],0],
-        "fill-extrusion-opacity":0.96,
+        "fill-extrusion-opacity":1,
         "fill-extrusion-vertical-gradient":true,
       },
     }, labelLayer);
@@ -664,7 +666,7 @@ function colorOf(trip){
   return "#38618c";
 }
 
-let lastTs = null, lastFollow = 0, lastRiver = 0;
+let lastTs = null, lastFollow = 0, lastRiver = 0, lastVehRender = 0;
 function tick(ts){
   if (lastTs === null) lastTs = ts;
   const dt = Math.min(0.1, (ts-lastTs)/1000); lastTs = ts;
@@ -674,7 +676,7 @@ function tick(ts){
     $("slider").value = Math.floor(state.t);
   }
   $("clock").textContent = fmt(state.t);
-  renderVehicles(ts, dt);
+  if (ts - lastVehRender > 33){ lastVehRender = ts; renderVehicles(ts, dt); }
   if (state.opts.rivers && map.getLayer("river-flow") && ts - lastRiver > 140){
     lastRiver = ts;
     const phase = (ts/140|0) % 4;
@@ -687,6 +689,9 @@ function tick(ts){
 
 function renderVehicles(ts, dt){
   if (!state.data) return;
+  const b = map.getBounds();
+  const padX = (b.getEast()-b.getWest())*0.25, padY = (b.getNorth()-b.getSouth())*0.25;
+  const view = {w:b.getWest()-padX, e:b.getEast()+padX, s:b.getSouth()-padY, n:b.getNorth()+padY};
   const seen = new Set();
   const vehicles = [];
   let nTram=0, nBus=0, nTrain=0;
@@ -700,7 +705,8 @@ function renderVehicles(ts, dt){
     if (pos.lon<12.23||pos.lon>12.55||pos.lat<51.23||pos.lat>51.455) continue;
     if (r.type===0) nTram++; else if (r.type===2) nTrain++; else nBus++;
     seen.add(trip.id);
-    vehicles.push({type:r.type, seg:pos.seg, dist:pos.dist,
+    const inView = pos.lon>view.w && pos.lon<view.e && pos.lat>view.s && pos.lat<view.n;
+    if (inView) vehicles.push({type:r.type, seg:pos.seg, dist:pos.dist,
                    lateral:pos.lateral, tunnel:pos.tunnel});
     let m = state.markers.get(trip.id);
     if (!m){
@@ -714,6 +720,9 @@ function renderVehicles(ts, dt){
         .setLngLat([pos.lon,pos.lat]).addTo(map);
       state.markers.set(trip.id, m);
     }
+    const el = m.getElement();
+    if (!inView){ if (el.style.display!=="none") el.style.display="none"; continue; }
+    if (el.style.display==="none") el.style.display="";
     m.setLngLat([pos.lon,pos.lat]);
     m.getElement().classList.toggle("sel", state.selected?.id === trip.id);
     m.getElement().classList.toggle("tunnel", !!pos.tunnel);
@@ -814,16 +823,6 @@ $("optStops").onchange = e => {
   if (e.target.checked) addMapLayers();
 };
 $("optLandmarks").onchange = e => { state.opts.landmarks = e.target.checked; updateLandmarks(); };
-$("optWater").onchange = e => {
-  state.opts.water = e.target.checked;
-  if (!e.target.checked && map.getLayer("water-colour")) map.removeLayer("water-colour");
-  else addMapLayers();
-};
-$("optRivers").onchange = e => {
-  state.opts.rivers = e.target.checked;
-  if (!e.target.checked && map.getLayer("river-flow")) map.removeLayer("river-flow");
-  else addMapLayers();
-};
 $("rainBtn").onclick = () => {
   state.opts.rain = !state.opts.rain;
   $("rain").style.display = state.opts.rain ? "block" : "none";
