@@ -28,6 +28,8 @@
   button.ctl{border:1px solid #d7dee8;background:#fff;border-radius:10px;padding:8px 12px;cursor:pointer;font-size:14px}
   button.ctl:hover{background:#f2f6fb}
   #play{width:46px;height:40px;font-size:17px;background:#17202b;color:#fff;border-color:#17202b}
+  #nowBtn.live{background:#e11d48;border-color:#e11d48;color:#fff;font-weight:700}
+  #nowBtn.live::before{content:"● ";font-size:.8em}
   #clock{font-variant-numeric:tabular-nums;font-weight:750;font-size:20px;min-width:92px}
   #date{color:#66788c;font-size:13px}
   select{border:1px solid #d7dee8;border-radius:10px;padding:8px;background:#fff}
@@ -182,6 +184,7 @@
     <button class="ctl" id="back" title="Back 5 minutes">−5m</button>
     <button class="ctl" id="play" title="Play / pause">❚❚</button>
     <button class="ctl" id="fwd" title="Forward 5 minutes">+5m</button>
+    <button class="ctl" id="nowBtn" title="Jump to the current time in Leipzig">Now</button>
     <div>
       <div id="clock">08:00:00</div>
       <div id="date"></div>
@@ -299,7 +302,7 @@ const vehicleLayer = {
     // stencil lets each pixel be darkened once, so overlapping shadows don't stack.
     this.shadowMat = new THREE.MeshBasicMaterial({color:0x141b2b, transparent:true, opacity:0.3, side:THREE.DoubleSide,
       depthTest:true, depthWrite:false, stencilWrite:true, stencilRef:0,
-      stencilFunc:THREE.EqualStencilFunc, stencilZPass:THREE.IncrStencilOp});
+      stencilFunc:THREE.EqualStencilFunc, stencilZPass:THREE.IncrementStencilOp});
     this.bldgShadow = new THREE.Mesh(new THREE.BufferGeometry(), this.shadowMat);
     this.bldgShadow.frustumCulled = false; this.bldgShadow.renderOrder = 1; this.bldgShadow.visible = false;
     this.scene.add(this.bldgShadow);
@@ -980,34 +983,92 @@ function setBaseStyle(name){
 }
 
 map.on("zoom", () => document.body.classList.toggle("zoomed-out", map.getZoom() < 12.6));
-map.on("load", async () => {
-  addMapLayers();
-  const res = await fetch("data.json", {cache:"no-cache"});   // revalidate: new routes show up at once
-  state.data = await res.json();
-  if (state.data.stopIndex){           // expand interned stops
-    const idx = state.data.stopIndex;
-    for (const trip of state.data.trips)
-      trip.stops = trip.stops.map(([arr,dep,i]) => [arr,dep,idx[i][0],idx[i][1],idx[i][2]]);
-    delete state.data.stopIndex;
+// ---------- one timetable file per day; the page follows the real clock ----------
+const DAYS_BASE = "https://raw.githubusercontent.com/chaitanyamalla/leipzig-network-opnv/daily-data/days/";
+function berlinNow(){
+  const f = new Intl.DateTimeFormat("en-CA", {timeZone:"Europe/Berlin", year:"numeric", month:"2-digit",
+    day:"2-digit", hour:"2-digit", minute:"2-digit", second:"2-digit", hourCycle:"h23"});
+  const p = Object.fromEntries(f.formatToParts(new Date()).map(x => [x.type, x.value]));
+  const t = +p.hour*3600 + +p.minute*60 + +p.second + (Date.now() % 1000)/1000;
+  return {date:`${p.year}-${p.month}-${p.day}`, t, midnightMs: Date.now() - t*1000};
+}
+function addDays(iso, n){ const d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+async function fetchDay(date){
+  try {
+    const r = await fetch(DAYS_BASE + date + ".json", {cache:"no-cache"});
+    if (r.ok) return await r.json();
+  } catch (e) {}
+  return null;
+}
+// live = the replay is locked to the wall clock (1x, today's file)
+const live = {on:false, midnightMs:0};
+function goLive(){
+  const now = berlinNow();
+  live.on = true; live.midnightMs = now.midnightMs;
+  state.t = now.t; state.speed = 1; $("speed").value = "1";
+  state.playing = true; $("play").textContent = "❚❚";
+  $("slider").value = Math.floor(state.t); drawHistogram(); repaint();
+}
+function stopLive(){ live.on = false; }
+async function loadDay(date, allowSample){
+  let data = await fetchDay(date), sample = false;
+  if (!data){
+    if (!allowSample) return false;
+    data = await (await fetch("data.json", {cache:"no-cache"})).json();
+    sample = true;
   }
-  $("dateBadge").textContent = "Scheduled · " + state.data.meta.date_label;
-  $("date").textContent = state.data.meta.date_label;
-  const g = state.data.meta.geometry || {};
+  installData(data, sample);
+  return true;
+}
+function installData(data, sample){
+  deselect();
+  if (data.stopIndex){           // expand interned stops
+    const idx = data.stopIndex;
+    for (const trip of data.trips)
+      trip.stops = trip.stops.map(([arr,dep,i]) => [arr,dep,idx[i][0],idx[i][1],idx[i][2]]);
+    delete data.stopIndex;
+  }
+  state.data = data; state.sample = sample;
+  tripById.clear(); stopIndex.clear(); segCache.clear(); state.vehicles = [];
+  $("dateBadge").textContent = (sample ? "Sample day · " : "Scheduled · ") + data.meta.date_label;
+  $("date").textContent = data.meta.date_label;
+  const g = data.meta.geometry || {};
   const routed = Object.values(g).reduce((a,v)=>a+v.routed,0);
   const total  = Object.values(g).reduce((a,v)=>a+v.routed+v.fallback,0);
   $("aboutText").textContent =
-    `${state.data.trips.length.toLocaleString()} tram, bus and S-Bahn trips through ` +
-    `the whole city of Leipzig, border to border, on ${state.data.meta.date_label}. ${state.data.meta.note}` +
+    `${data.trips.length.toLocaleString()} tram, bus and S-Bahn trips through ` +
+    `the whole city of Leipzig, border to border, on ${data.meta.date_label}. ${data.meta.note}` +
     (total ? ` ${routed} of ${total} stop-to-stop sections follow real track/road geometry.` : "") +
-    ` Between midnight and about 01:45 the replay shows the late-evening trips that run past midnight.`;
-  for (const t of state.data.trips) tripById.set(t.id, t);
+    (data.meta.carryover
+      ? ` Timetable rebuilt every night from the latest DELFI data; after midnight you see the previous evening's trips still running. At 24:00 the next day starts.`
+      : ` Today's timetable isn't available yet, so this is a sample day. Between midnight and about 01:45 it shows the late-evening trips that run past midnight.`);
+  for (const t of data.trips) tripById.set(t.id, t);
   buildStopIndex();          // departures boards use the published times...
   let retimed = 0;
-  for (const t of state.data.trips) retimed += retimeTrip(t);   // ...motion uses smoothed ones
-  console.log(`[replay] smoothed ${retimed} same-minute stop runs`);
+  for (const t of data.trips) retimed += retimeTrip(t);   // ...motion uses smoothed ones
+  console.log(`[replay] ${data.meta.date}: smoothed ${retimed} same-minute stop runs`);
+  map.getSource("network")?.setData(networkGeoJSON());
   addMapLayers();
   drawHistogram();
+  lastVehRender = 0; atmDirty = true; repaint();
+}
+let rolling = false;
+async function rollOver(){            // 24:00 reached: next day starts
+  if (rolling) return;
+  rolling = true;
+  const wasPlaying = state.playing, over = state.t - 86400;
+  state.playing = false; state.t = 86399.9;
+  const ok = !state.sample && await loadDay(addDays(state.data.meta.date, 1), false);
+  state.t = ok ? Math.max(0, Math.min(over, 60)) : 0;
+  if (live.on) live.midnightMs = berlinNow().midnightMs;
+  state.playing = wasPlaying; rolling = false;
+  $("slider").value = Math.floor(state.t); drawHistogram(); repaint();
+}
+map.on("load", async () => {
+  addMapLayers();
+  await loadDay(berlinNow().date, true);
   $("loading").remove();
+  goLive();
   requestAnimationFrame(tick);
 });
 
@@ -1132,6 +1193,7 @@ function retimeTrip(trip){
 // Trips that run past midnight have GTFS times above 24:00. The replay clock
 // wraps at 24:00, so in the early hours look those trips up at t + 24 h.
 function positionNow(trip){
+  if (state.data.meta.carryover) return positionAt(trip, state.t);
   return positionAt(trip, state.t) ||
     (trip.stops[trip.stops.length-1][0] > 86400 ? positionAt(trip, state.t + 86400) : null);
 }
@@ -1181,7 +1243,7 @@ function buildStopIndex(){
       const dep = {t:s[1], line:r.name, type:r.type, headsign:trip.headsign,
                    color:colorOf(trip)};
       e.deps.push(dep);
-      if (s[1] >= 86400) e.deps.push({...dep, t:s[1] - 86400});   // after the 24:00 wrap
+      if (s[1] >= 86400 && !state.data.meta.carryover) e.deps.push({...dep, t:s[1] - 86400});   // after the 24:00 wrap
     }
   }
   for (const e of stopIndex.values()) e.deps.sort((a,b)=>a.t-b.t);
@@ -1222,10 +1284,12 @@ function tick(ts){
   const dt = Math.min(0.1, (ts-lastTs)/1000); lastTs = ts;
   if (state.playing){
     state.t += dt * state.speed;
-    if (state.t >= 86400) state.t -= 86400;
+    if (live.on) state.t = (Date.now() - live.midnightMs)/1000;   // locked to the wall clock
+    if (state.t >= 86400) rollOver();
     $("slider").value = Math.floor(state.t);
   }
-  $("clock").textContent = fmt(state.t);
+  $("clock").textContent = fmt(Math.min(state.t, 86399));
+  $("nowBtn").classList.toggle("live", live.on);
   if (ts - lastVehRender > 33){ lastVehRender = ts; renderVehicles(ts, dt); }
   // Follow cam: keep the vehicle centred every frame (after the initial fly-in),
   // but let the user pinch/rotate without fighting them.
@@ -1321,7 +1385,8 @@ function drawHistogram(){
   const bins = new Array(96).fill(0);
   for (const trip of state.data.trips){
     const a = trip.stops[0][1], b = trip.stops[trip.stops.length-1][0];
-    for (let i=Math.max(0,Math.floor(a/900)); i<=Math.floor(b/900); i++) bins[i % 96]++;
+    const wrap = !state.data.meta.carryover;
+    for (let i=Math.max(0,Math.floor(a/900)); i<=Math.min(wrap ? 1e9 : 95, Math.floor(b/900)); i++) bins[i % 96]++;
   }
   const c = $("hist"), ctx = c.getContext("2d");
   const max = Math.max(...bins), w = c.width/96;
@@ -1333,11 +1398,16 @@ function drawHistogram(){
   });
 }
 
-$("play").onclick = () => { state.playing=!state.playing; $("play").textContent = state.playing?"❚❚":"▶"; };
-$("back").onclick = () => { state.t = Math.max(0, state.t-300); $("slider").value=state.t; drawHistogram(); };
-$("fwd").onclick  = () => { state.t = Math.min(86399, state.t+300); $("slider").value=state.t; drawHistogram(); };
-$("speed").onchange = e => state.speed = +e.target.value;
-$("slider").oninput = e => { state.t = +e.target.value; drawHistogram(); };
+$("play").onclick = () => { stopLive(); state.playing=!state.playing; $("play").textContent = state.playing?"❚❚":"▶"; };
+$("back").onclick = () => { stopLive(); state.t = Math.max(0, state.t-300); $("slider").value=state.t; drawHistogram(); };
+$("fwd").onclick  = () => { stopLive(); state.t = Math.min(86399, state.t+300); $("slider").value=state.t; drawHistogram(); };
+$("speed").onchange = e => { state.speed = +e.target.value; if (state.speed !== 1) stopLive(); };
+$("nowBtn").onclick = async () => {
+  const today = berlinNow().date;
+  if (!state.sample && state.data.meta.date !== today) await loadDay(today, false);
+  goLive();
+};
+$("slider").oninput = e => { stopLive(); state.t = +e.target.value; drawHistogram(); };
 $("camera").onchange = e => map.flyTo({...CAMERAS[e.target.value], duration:1600});
 $("aboutBtn").onclick = () => {
   const a=$("about"); a.style.display = a.style.display==="block" ? "none" : "block";
