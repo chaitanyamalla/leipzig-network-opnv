@@ -340,7 +340,7 @@ const vehicleLayer = {
       if (b === undefined) b = p.bearing;
       else {
         let d = ((p.bearing - b + 540) % 360) - 180;
-        b = (b + d * 0.35 + 360) % 360;
+        b = (b + d * 0.08 + 360) % 360;
       }
       this.smooth.set(key, b);
       put(part, p.lon, p.lat, b);
@@ -635,7 +635,7 @@ function rawPointAtDist(seg, d){
 // lateralM shifts right of travel (buses keep to their side of the road).
 function pointAtDist(seg, d, lateralM=0){
   const p = rawPointAtDist(seg, d);
-  const behind = rawPointAtDist(seg, d-14), ahead = rawPointAtDist(seg, d+14);
+  const behind = rawPointAtDist(seg, d-32), ahead = rawPointAtDist(seg, d+32);
   const bearing = bearingOf(behind, ahead);
   if (!lateralM) return {lon:p[0], lat:p[1], bearing};
   const rad = (bearing+90)*Math.PI/180;
