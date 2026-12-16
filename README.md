@@ -1,15 +1,14 @@
 # Leipzig Network Replay
 
-A scheduled replay of Leipzig trams, buses and S-Bahn trains through a 3D
-city-centre model, inspired by Amblo's Sheffield network-replay demo.
+A scheduled replay of Leipzig trams, buses and S-Bahn trains through a 3D model of the whole city, border to border, inspired by Amblo's Sheffield network-replay demo.
 Yellow LVB tram/bus models and white S-Bahn Mitteldeutschland trains follow
 OpenStreetMap track and road geometry with smooth, eased motion.
 
 **Honesty label:** positions are *scheduled*, interpolated between stop
 times along real track/road geometry. This is not GPS. (Sheffield buses are
 recorded GPS from the UK Bus Open Data Service; Leipzig has no equivalent
-open vehicle-position archive.) S-Bahn trains in the City Tunnel are shown
-on the surface.
+open vehicle-position archive.) S-Bahn trains in the City Tunnel are shown as a translucent ghost with an
+"in City Tunnel" tag.
 
 ## Run it
 
@@ -18,6 +17,9 @@ cd public
 python3 -m http.server 8000
 # open http://localhost:8000
 ```
+
+Live: https://leipzig-network.vercel.app (Vercel project `leipzig-network`,
+deployed from GitHub `chaitanyamalla/leipzig-network-opnv`).
 
 Any static host works (Vercel, Netlify, GitHub Pages): deploy the `public/`
 folder. It loads MapLibre GL, Three.js and OpenFreeMap tiles from CDNs, so
