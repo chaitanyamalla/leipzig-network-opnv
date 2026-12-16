@@ -1250,11 +1250,10 @@ function trimStopEnd(pts, P, atStart){
   let ux = (s1[0]-s2[0])*kx, uy = (s1[1]-s2[1])*ky; const ul = Math.hypot(ux, uy);
   if (ul < 0.5) return pts;
   ux /= ul; uy /= ul;
-  const vx = (last[0]-s1[0])*kx, vy = (last[1]-s1[1])*ky;
-  const along = vx*ux + vy*uy, perp = Math.abs(vx*uy - vy*ux);
-  const out = perp > 2.5 && along < perp
-    ? a.slice(0, -1)                                                   // sideways spike to the platform
-    : [...a.slice(0, -1), [s1[0] + ux*Math.max(along, 0)/kx, s1[1] + uy*Math.max(along, 0)/ky]];   // along the track
+  const vx = (last[0]-s1[0])*kx, vy = (last[1]-s1[1])*ky, vl = Math.hypot(vx, vy);
+  const cos = (vx*ux + vy*uy)/(vl || 1);
+  if (vl > 30 || cos > 0.5) return pts;          // a real piece of track: keep it exactly as routed
+  const out = a.slice(0, -1);                     // short leg jutting sideways to the platform: drop it
   return atStart ? out.reverse() : out;
 }
 // Replace sharp polyline corners with short curves (radius up to R metres), so
@@ -1269,8 +1268,8 @@ function roundCorners(pts, R = 18){
     const L1 = Math.hypot(v1x, v1y), L2 = Math.hypot(v2x, v2y);
     if (L1 < 0.3 || L2 < 0.3){ out.push(B); continue; }
     const th = Math.acos(Math.max(-1, Math.min(1, (v1x*v2x + v1y*v2y)/(L1*L2))));
-    if (th < 0.04 || th > 2.6){ out.push(B); continue; }
-    const c = Math.min(R*Math.tan(th/2), 0.45*L1, 0.45*L2);
+    if (th < 0.04 || th > 1.6){ out.push(B); continue; }      // sharp kinks (joins) stay put
+    const c = Math.min(R*Math.tan(th/2), 8, 0.45*L1, 0.45*L2);   // never cut more than 8 m
     const P1 = [B[0] - (B[0]-A[0])*c/L1, B[1] - (B[1]-A[1])*c/L1];
     const P2 = [B[0] + (Cc[0]-B[0])*c/L2, B[1] + (Cc[1]-B[1])*c/L2];
     const n = Math.max(2, Math.min(8, Math.ceil(th/0.2)));
@@ -1304,7 +1303,7 @@ function haltPoint(trip, i){
   const kx = 111320*Math.cos(P[1]*Math.PI/180), ky = 110540;
   const ax = (inEnd[0]-back[0])*kx, ay = (inEnd[1]-back[1])*ky, bx = (outStart[0]-inEnd[0])*kx, by = (outStart[1]-inEnd[1])*ky;
   const cos = (ax*bx + ay*by)/((Math.hypot(ax, ay)*Math.hypot(bx, by)) || 1);
-  return cos > 0.92 ? outStart : inEnd;
+  return cos > 0.92 && distM(inEnd, outStart) < 40 ? outStart : inEnd;
 }
 function distToPath(J, pts){
   const kx = 111320*Math.cos(J[1]*Math.PI/180), ky = 110540;
@@ -1328,7 +1327,16 @@ function startAt(pts, J){
     const q = [A[0] + (B[0]-A[0])*f, A[1] + (B[1]-A[1])*f], d = distM(J, q);
     if (d < best.d) best = {d, k, q};
   }
-  const out = best.d < 25 ? [J, best.q, ...pts.slice(best.k + 1)] : [J, ...pts];
+  let out;
+  if (best.d >= 25) out = [J, ...pts];
+  else if (best.d <= 1.5) out = [J, best.q, ...pts.slice(best.k + 1)];
+  else {
+    // join a few track-offsets further on, like a crossover, instead of jumping across
+    const s = withCum(pts), dq = s.cum[best.k] + distM(pts[best.k], best.q);
+    const target = Math.min(s.total, dq + Math.max(10, 4*best.d));
+    let k = best.k; while (k < pts.length - 1 && s.cum[k+1] <= target) k++;
+    out = [J, rawPointAtDist(s, target), ...pts.slice(k + 1)];
+  }
   return out.filter((p, n, a) => n === 0 || distM(p, a[n-1]) > 0.3);
 }
 // Section i of a trip, running from its halt point at stop i to the one at stop i+1.
