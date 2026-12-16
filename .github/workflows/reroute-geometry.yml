@@ -1,0 +1,34 @@
+name: Re-route tram/S-Bahn geometry
+on:
+  push:
+    branches: [geometry-rebuild]
+    paths: [scripts/reroute_rail.py, scripts/osm_from_pbf.py, .github/workflows/reroute-geometry.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  reroute:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - name: OSM tracks (BBBike Leipzig extract, Geofabrik as fallback)
+        timeout-minutes: 15
+        run: |
+          pip install -q osmium
+          curl -sSfL --max-time 300 -o city.osm.pbf https://download.bbbike.org/osm/bbbike/Leipzig/Leipzig.osm.pbf \
+            || curl -sSfL --max-time 600 -o city.osm.pbf https://download.geofabrik.de/europe/germany/sachsen-latest.osm.pbf
+          ls -la city.osm.pbf
+          mkdir -p data
+          python3 scripts/osm_from_pbf.py city.osm.pbf data/osm_tram_city.json
+          python3 scripts/osm_from_pbf.py city.osm.pbf data/osm_rail_city.json --rail
+      - run: python3 scripts/reroute_rail.py
+      - name: Commit results to this branch
+        run: |
+          git config user.name "github-actions"; git config user.email "actions@github.com"
+          git add public/data.json
+          git add -f build/reroute_report.json data/osm_tram_city.json
+          git commit -m "Re-routed tram/S-Bahn geometry (turn-constrained A*)" || exit 0
+          git push
