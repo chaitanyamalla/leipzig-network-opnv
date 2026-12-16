@@ -45,6 +45,24 @@
     box-shadow:0 2px 7px rgba(0,0,0,.35);border:1.5px solid #fff;white-space:nowrap}
   .veh.bus .pill{font-weight:700;padding:4px 6px}
   .veh.sel .pill{background:#111!important}
+  .veh.tunnel .pill{background:rgba(0,122,51,.75)!important;border-style:dashed}
+  .veh .tunnel-tag{display:none;font-size:9px;font-weight:700;color:#fff;background:rgba(20,30,45,.78);
+    border-radius:999px;padding:2px 6px;margin-top:2px;white-space:nowrap}
+  .veh.tunnel .tunnel-tag{display:block}
+  .landmark{pointer-events:none;text-align:center;transform:translate(-50%,-100%)}
+  .landmark .pin{display:inline-block;width:8px;height:8px;border-radius:50%;background:#7c3aed;
+    border:2px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.4)}
+  .landmark .name{display:block;font-size:11px;font-weight:700;color:#2b2140;
+    text-shadow:0 1px 0 #fff,0 -1px 0 #fff,1px 0 0 #fff,-1px 0 0 #fff;white-space:nowrap}
+  #layers{left:16px;top:190px;width:230px;display:none;font-size:14px}
+  #layers h2{margin:0 0 8px;font-size:16px}
+  #layers label{display:flex;align-items:center;gap:8px;margin:7px 0;cursor:pointer;color:#3d4f63}
+  #layers select{width:100%;margin:2px 0 8px}
+  #rain{position:absolute;inset:0;pointer-events:none;display:none;z-index:3}
+  body.night .panel{background:rgba(16,22,34,.92);color:#e8eef7;border-color:rgba(255,255,255,.14)}
+  body.night #head .sub,body.night .mode span,body.night #date,body.night .ticks{color:#9fb0c3}
+  body.night .mode,body.night button.ctl,body.night select{background:#1d2939;color:#e8eef7;border-color:#35465c}
+  body.night #about p,body.night #card p,body.night #layers label{color:#c3d0df}
   .maplibregl-ctrl-attrib{font-size:10px}
   @media(max-width:700px){
     #head{max-width:230px;padding:11px 13px}#head h1{font-size:21px}
@@ -58,6 +76,7 @@
 </head>
 <body>
 <div id="map"></div>
+<canvas id="rain"></canvas>
 <div id="loading">Loading Leipzig…</div>
 
 <header class="panel" id="head">
@@ -77,8 +96,30 @@
       <option value="full">Full model</option>
     </select>
     <button class="ctl" id="aboutBtn">About</button>
+    <button class="ctl" id="layersBtn">Layers</button>
   </div>
 </header>
+
+<section class="panel" id="layers">
+  <h2>Map &amp; effects</h2>
+  <label style="display:block">Base map
+    <select id="optStyle">
+      <option value="colour" selected>Colourful</option>
+      <option value="bright">Bright</option>
+      <option value="mono">Black &amp; white</option>
+      <option value="satellite">Satellite</option>
+      <option value="dark">Dark</option>
+    </select>
+  </label>
+  <label><input type="checkbox" id="opt3d" checked> 3D buildings</label>
+  <label><input type="checkbox" id="optLandmarks" checked> Landmarks</label>
+  <label><input type="checkbox" id="optWater" checked> Colourful water</label>
+  <label><input type="checkbox" id="optRivers" checked> Animated rivers</label>
+  <label><input type="checkbox" id="optClouds"> Clouds</label>
+  <label><input type="checkbox" id="optBirds"> Birds</label>
+  <label><input type="checkbox" id="optRain"> Rain</label>
+  <label><input type="checkbox" id="optNight"> Night mode</label>
+</section>
 
 <div class="panel" id="modes">
   <button class="mode" id="modeTram"><b><span class="dot" style="background:#f5c400"></span>Tram · <span id="countTram">0</span></b><span>LVB trams</span></button>
@@ -93,7 +134,7 @@
      Mitteldeutschland trains move between their scheduled stop times,
      following OpenStreetMap track and road geometry. Exact passing
      points are interpolated, and S-Bahn trains in the City Tunnel are
-     shown on the surface.</p>
+     shown as a ghost with an “in City Tunnel” tag.</p>
   <p><b>Data:</b> DELFI e.V. timetable via gtfs.de (CC BY 4.0) — LVB,
      Regionalbus Leipzig and S-Bahn Mitteldeutschland. Geometry and map
      © OpenStreetMap contributors, tiles by OpenFreeMap. Operator names
@@ -148,12 +189,38 @@ const TRAM_COLORS = {"1":"#e2001a","2":"#009036","3":"#f39200","4":"#951b81","7"
   "15":"#c8102e","16":"#007a33","N10":"#222f5b","N17":"#222f5b"};
 const state = {t:28800, playing:true, speed:5, showTram:true, showBus:true, showTrain:true,
                selected:null, follow:false, data:null, markers:new Map(),
-               bearings:new Map(), vehicles:[]};
+               bearings:new Map(), vehicles:[],
+               opts:{style:"colour", buildings3d:true, landmarks:true, water:true,
+                     rivers:true, clouds:false, birds:false, rain:false, night:false}};
 const $ = id => document.getElementById(id);
+const STYLES = {
+  colour:"https://tiles.openfreemap.org/styles/liberty",
+  bright:"https://tiles.openfreemap.org/styles/bright",
+  mono:"https://tiles.openfreemap.org/styles/positron",
+  dark:"https://tiles.openfreemap.org/styles/dark",
+  satellite:{version:8,
+    sources:{esri:{type:"raster",
+      tiles:["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
+      tileSize:256, attribution:"Esri, Maxar, Earthstar Geographics"}},
+    layers:[{id:"bg",type:"background",paint:{"background-color":"#dfe8dd"}},{id:"satellite",type:"raster",source:"esri"}]},
+};
+const LANDMARKS = [
+  ["Hauptbahnhof",12.3819,51.3454],["Augustusplatz",12.3805,51.3393],
+  ["City-Hochhaus",12.3784,51.3386],["Oper Leipzig",12.3812,51.3403],
+  ["Gewandhaus",12.3799,51.3379],["Thomaskirche",12.3726,51.3393],
+  ["Nikolaikirche",12.3787,51.3404],["Altes Rathaus · Markt",12.3747,51.3406],
+  ["Bayerischer Bahnhof",12.3813,51.3299],["Zoo Leipzig",12.3697,51.3492],
+  ["MDR / Media City",12.3864,51.3206],["Völkerschlachtdenkmal",12.4133,51.3122],
+  ["Rosental",12.3630,51.3480],["Clara-Zetkin-Park",12.3550,51.3330],
+];
+const TUNNEL_STOPS = new Set(["Leipzig Hbf (tief)","Leipzig Markt",
+  "Leipzig Wilhelm-Leuschner-Platz","Leipzig Bayerischer Bahnhof"]);
+const TUNNEL_LINE = [[12.38043,51.34569],[12.3765,51.3432],[12.37465,51.34063],
+  [12.37539,51.3354],[12.3785,51.3323],[12.38147,51.32947]];
 
 const map = new maplibregl.Map({
   container:"map",
-  style:"https://tiles.openfreemap.org/styles/positron",
+  style:STYLES.colour,
   ...CAMERAS.centre,
   attributionControl:{compact:true},
 });
@@ -178,6 +245,12 @@ const PARTS = {
   sbStripe:  {size:[25.02,2.94,0.55],z:1.55,color:0x009036, cap:60},
   sbRoof:    {size:[24,2.5,0.4],   z:3.85, color:0x9aa1a8, cap:60},
   sbCab:     {size:[0.6,2.8,2.2],  z:2.3,  color:0x1c2733, cap:30},
+  sbGhostBody:{size:[25,2.9,3.1],  z:2.15, color:0xdfe9f2, cap:60, opacity:0.38},
+  sbGhostStripe:{size:[25.02,2.94,0.55],z:1.55,color:0x009036,cap:60,opacity:0.55},
+  sbGhostWin:{size:[23.5,2.96,1.0],z:2.85, color:0x35506b, cap:60, opacity:0.45},
+  headlight: {size:[0.4,1.7,0.45], z:1.15, color:0xffe9a8, cap:260, emissive:0xffca55},
+  cloud:     {size:[1,1,1], z:0, color:0xffffff, cap:60, opacity:0.55, geo:"sphere", emissive:0xbbbbbb},
+  bird:      {size:[1.6,0.5,0.25], z:0, color:0x26313d, cap:40},
 };
 const vehicleLayer = {
   id:"vehicles-3d", type:"custom", renderingMode:"3d",
@@ -190,9 +263,13 @@ const vehicleLayer = {
     this.scene.add(sun);
     this.pools = {};
     for (const [name, p] of Object.entries(PARTS)){
-      const geo = new THREE.BoxGeometry(p.size[0], p.size[1], p.size[2]);
+      const geo = p.geo === "sphere"
+        ? new THREE.SphereGeometry(1, 14, 10)
+        : new THREE.BoxGeometry(p.size[0], p.size[1], p.size[2]);
       geo.translate(0, 0, p.z);
-      const mat = new THREE.MeshLambertMaterial({color:p.color});
+      const mat = new THREE.MeshLambertMaterial({color:p.color,
+        transparent: p.opacity !== undefined, opacity: p.opacity ?? 1,
+        emissive: p.emissive ?? 0x000000});
       const mesh = new THREE.InstancedMesh(geo, mat, p.cap);
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       mesh.frustumCulled = false;
@@ -212,46 +289,69 @@ const vehicleLayer = {
     const zoomScale = Math.min(3.4, Math.max(1.35, Math.pow(2, 16.2 - this.map.getZoom())));
     const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(),
           e = new THREE.Euler(), v = new THREE.Vector3(), sc = new THREE.Vector3();
-    const put = (part, lon, lat, bearingDeg, fwdOffsetM) => {
+    const put = (part, lon, lat, bearingDeg, altM=0, scaleXYZ=null) => {
       const pool = this.pools[part];
-      if (counts[part] >= PARTS[part].cap) return;
+      if (!pool || counts[part] >= PARTS[part].cap) return;
       const rad = bearingDeg * Math.PI/180;
-      // offset along heading (metres -> degrees, approx at Leipzig latitude)
-      const dLat = Math.cos(rad) * fwdOffsetM / 110540;
-      const dLon = Math.sin(rad) * fwdOffsetM / (111320 * Math.cos(lat*Math.PI/180));
-      const mc = maplibregl.MercatorCoordinate.fromLngLat(
-        [lon + dLon, lat + dLat], 0);
+      const mc = maplibregl.MercatorCoordinate.fromLngLat([lon, lat], altM);
       const s = mc.meterInMercatorCoordinateUnits() * zoomScale;
-      e.set(0, 0, rad - Math.PI/2);          // +X forward, y axis points south
+      e.set(0, 0, rad - Math.PI/2);
       q.setFromEuler(e);
       v.set(mc.x, mc.y, mc.z);
-      sc.set(s, s, s);
+      if (scaleXYZ) sc.set(s*scaleXYZ[0]/zoomScale, s*scaleXYZ[1]/zoomScale, s*scaleXYZ[2]/zoomScale);
+      else sc.set(s, s, s);
       m4.compose(v, q, sc);
       pool.setMatrixAt(counts[part]++, m4);
     };
+    // Place a part at an arc-length offset along the vehicle's routed
+    // polyline, so articulated segments follow curves instead of swinging
+    // on a straight line through buildings. Offsets scale with the model.
+    const putArc = (part, veh, offsetM) => {
+      const p = pointAtDist(veh.seg, veh.dist + offsetM*zoomScale, veh.lateral);
+      put(part, p.lon, p.lat, p.bearing);
+    };
     for (const veh of state.vehicles){
-      const {type, lon, lat, bearing} = veh;
-      if (type === 0){                        // tram: 3 segments
+      if (veh.type === 0){
         for (const off of [-10.1, 0, 10.1]){
-          put("tramBody", lon, lat, bearing, off);
-          put("tramWin",  lon, lat, bearing, off);
-          put("tramRoof", lon, lat, bearing, off);
+          putArc("tramBody", veh, off); putArc("tramWin", veh, off); putArc("tramRoof", veh, off);
         }
-        put("tramCab",  lon, lat, bearing, 15.0);
-        put("tramPant", lon, lat, bearing, -3);
-      } else if (type === 3){                 // bus
-        put("busBody", lon, lat, bearing, 0);
-        put("busWin",  lon, lat, bearing, 0);
-        put("busRoof", lon, lat, bearing, 0);
-        put("busSkirt",lon, lat, bearing, 0);
-      } else {                                // S-Bahn: 2 cars
+        putArc("tramCab", veh, 15.0); putArc("tramPant", veh, -3);
+        if (state.opts.night) putArc("headlight", veh, 15.4);
+      } else if (veh.type === 3){
+        for (const part of ["busBody","busWin","busRoof","busSkirt"]) putArc(part, veh, 0);
+        if (state.opts.night) putArc("headlight", veh, 6.2);
+      } else if (veh.tunnel){
         for (const off of [-13.2, 13.2]){
-          put("sbBody",   lon, lat, bearing, off);
-          put("sbWin",    lon, lat, bearing, off);
-          put("sbStripe", lon, lat, bearing, off);
-          put("sbRoof",   lon, lat, bearing, off);
+          putArc("sbGhostBody", veh, off); putArc("sbGhostWin", veh, off); putArc("sbGhostStripe", veh, off);
         }
-        put("sbCab", lon, lat, bearing, 26.2);
+      } else {
+        for (const off of [-13.2, 13.2]){
+          putArc("sbBody", veh, off); putArc("sbWin", veh, off);
+          putArc("sbStripe", veh, off); putArc("sbRoof", veh, off);
+        }
+        putArc("sbCab", veh, 26.2);
+        if (state.opts.night) putArc("headlight", veh, 26.6);
+      }
+    }
+    const now = performance.now()/1000;
+    if (state.opts.clouds){
+      for (let i=0;i<16;i++){
+        const seed = i*37.7;
+        const lon = 12.325 + ((seed + now*0.00045) % 0.11);
+        const lat = 51.322 + ((i*53.3) % 100)/100*0.038;
+        const alt = 260 + (i%4)*45;
+        put("cloud", lon, lat, 90, alt, [58,32,15]);
+        put("cloud", lon+0.0009, lat+0.0003, 90, alt+10, [40,24,12]);
+        put("cloud", lon-0.0008, lat-0.0002, 90, alt+7, [36,22,11]);
+      }
+    }
+    if (state.opts.birds){
+      for (let i=0;i<18;i++){
+        const cx = 12.360 + (i%6)*0.008, cy = 51.330 + Math.floor(i/6)*0.009;
+        const a = now*0.25 + i*2.4, r = 0.0022 + (i%3)*0.0007;
+        const lon = cx + Math.cos(a)*r, lat = cy + Math.sin(a)*r*0.7;
+        const heading = (Math.atan2(Math.cos(a)*0.7, -Math.sin(a))*180/Math.PI + 360) % 360;
+        put("bird", lon, lat, heading, 65 + (i%5)*9, [2.2, 2.2+Math.sin(now*9+i)*0.9, 2.2]);
       }
     }
     for (const [name, pool] of Object.entries(this.pools)){
@@ -265,27 +365,84 @@ const vehicleLayer = {
   },
 };
 
-map.on("load", async () => {
-  const layers = map.getStyle().layers;
+let landmarkMarkers = [];
+function addMapLayers(){
+  if (!map.getStyle()) return;
+  const layers = map.getStyle().layers || [];
   const labelLayer = layers.find(l => l.type === "symbol")?.id;
-  map.addLayer({
-    id:"3d-buildings", type:"fill-extrusion", source:"openmaptiles",
-    "source-layer":"building", minzoom:13,
-    filter:["!=",["get","hide_3d"],true],
-    paint:{
-      "fill-extrusion-color":["interpolate",["linear"],["get","render_height"],
-        0,"#e8e2d4", 15,"#ddd3bd", 35,"#c9b896"],
-      "fill-extrusion-height":["coalesce",["get","render_height"],8],
-      "fill-extrusion-base":["coalesce",["get","render_min_height"],0],
-      "fill-extrusion-opacity":0.92,
-    },
-  }, labelLayer);
-  map.addSource("route-line",{type:"geojson",data:{type:"FeatureCollection",features:[]}});
-  map.addLayer({id:"route-line",type:"line",source:"route-line",
-    paint:{"line-color":"#111","line-width":4,"line-opacity":0.85},
-    layout:{"line-cap":"round","line-join":"round"}});
-  map.addLayer(vehicleLayer);
+  // hide the style's own 3D buildings; ours are styled consistently
+  if (map.getLayer("building-3d"))
+    map.setLayoutProperty("building-3d", "visibility", "none");
+  const hasVector = !!map.getSource("openmaptiles");
+  if (hasVector && state.opts.water && !map.getLayer("water-colour")){
+    map.addLayer({id:"water-colour", type:"fill", source:"openmaptiles",
+      "source-layer":"water",
+      paint:{"fill-color": state.opts.night ? "#144a73" : "#35a7e8",
+             "fill-opacity":0.78}}, labelLayer);
+  }
+  if (hasVector && state.opts.rivers && !map.getLayer("river-flow")){
+    map.addLayer({id:"river-flow", type:"line", source:"openmaptiles",
+      "source-layer":"waterway",
+      paint:{"line-color":"#8fdcff",
+             "line-width":["interpolate",["linear"],["zoom"],13,1.2,16,3.2],
+             "line-opacity":0.9, "line-dasharray":[1.6,1.6]},
+      layout:{"line-cap":"round"}}, labelLayer);
+  }
+  if (hasVector && state.opts.buildings3d && !map.getLayer("3d-buildings")){
+    map.addLayer({
+      id:"3d-buildings", type:"fill-extrusion", source:"openmaptiles",
+      "source-layer":"building", minzoom:13,
+      filter:["!=",["get","hide_3d"],true],
+      paint:{
+        "fill-extrusion-color":["interpolate",["linear"],["get","render_height"],
+          0, state.opts.night ? "#39445a" : "#e6d7bd",
+          12, state.opts.night ? "#46536b" : "#d9c39c",
+          28, state.opts.night ? "#57667f" : "#c49a6b",
+          60, state.opts.night ? "#6d7e99" : "#a97e52"],
+        "fill-extrusion-height":["coalesce",["get","render_height"],8],
+        "fill-extrusion-base":["coalesce",["get","render_min_height"],0],
+        "fill-extrusion-opacity":0.96,
+        "fill-extrusion-vertical-gradient":true,
+      },
+    }, labelLayer);
+  }
+  if (!map.getSource("tunnel-line")){
+    map.addSource("tunnel-line",{type:"geojson",data:{type:"Feature",
+      geometry:{type:"LineString",coordinates:TUNNEL_LINE},properties:{}}});
+    map.addLayer({id:"tunnel-line",type:"line",source:"tunnel-line",
+      paint:{"line-color":"#007a33","line-width":3,"line-opacity":0.75,
+             "line-dasharray":[2,1.6]},
+      layout:{"line-cap":"round","line-join":"round"}});
+  }
+  if (!map.getSource("route-line")){
+    map.addSource("route-line",{type:"geojson",data:{type:"FeatureCollection",features:[]}});
+    map.addLayer({id:"route-line",type:"line",source:"route-line",
+      paint:{"line-color":"#111","line-width":4,"line-opacity":0.85},
+      layout:{"line-cap":"round","line-join":"round"}});
+    if (state.selected) select(state.selected);
+  }
+  if (!map.getLayer("vehicles-3d")) map.addLayer(vehicleLayer);
+  updateLandmarks();
+}
+function updateLandmarks(){
+  for (const m of landmarkMarkers) m.remove();
+  landmarkMarkers = [];
+  if (!state.opts.landmarks) return;
+  for (const [name, lon, lat] of LANDMARKS){
+    const el = document.createElement("div");
+    el.className = "landmark";
+    el.innerHTML = `<span class="name">${name}</span><span class="pin"></span>`;
+    landmarkMarkers.push(new maplibregl.Marker({element:el}).setLngLat([lon,lat]).addTo(map));
+  }
+}
+function setBaseStyle(name){
+  state.opts.style = name;
+  map.setStyle(STYLES[name]);
+  map.once("style.load", addMapLayers);
+}
 
+map.on("load", async () => {
+  addMapLayers();
   const res = await fetch("data.json");
   state.data = await res.json();
   if (state.data.stopIndex){           // expand interned stops
@@ -344,47 +501,57 @@ function segmentFor(cur, nxt){
   }
   return seg;
 }
-function pointAlong(seg, frac){
-  const target = frac * seg.total;
+function rawPointAtDist(seg, d){
+  d = Math.min(seg.total, Math.max(0, d));
   let i = 1;
-  while (i < seg.cum.length-1 && seg.cum[i] < target) i++;
+  while (i < seg.cum.length-1 && seg.cum[i] < d) i++;
   const span = seg.cum[i]-seg.cum[i-1] || 1;
-  const f = Math.min(1, Math.max(0, (target-seg.cum[i-1])/span));
+  const f = Math.min(1, Math.max(0, (d-seg.cum[i-1])/span));
   const a = seg.pts[i-1], b = seg.pts[i];
-  return {lon:a[0]+(b[0]-a[0])*f, lat:a[1]+(b[1]-a[1])*f,
-          bearing:bearingOf(a, b)};
+  return [a[0]+(b[0]-a[0])*f, a[1]+(b[1]-a[1])*f];
+}
+// Point at arc distance d, heading averaged over a +/-14 m window so it
+// turns gradually through junctions instead of snapping at polyline joints.
+// lateralM shifts right of travel (buses keep to their side of the road).
+function pointAtDist(seg, d, lateralM=0){
+  const p = rawPointAtDist(seg, d);
+  const behind = rawPointAtDist(seg, d-14), ahead = rawPointAtDist(seg, d+14);
+  const bearing = bearingOf(behind, ahead);
+  if (!lateralM) return {lon:p[0], lat:p[1], bearing};
+  const rad = (bearing+90)*Math.PI/180;
+  return {lon:p[0] + Math.sin(rad)*lateralM/(111320*Math.cos(p[1]*Math.PI/180)),
+          lat:p[1] + Math.cos(rad)*lateralM/110540, bearing};
 }
 
 // Position + heading of a trip at time t, or null. Stops: [arr,dep,lon,lat,name]
 function positionAt(trip, t){
   const st = trip.stops;
   if (t < st[0][1] || t > st[st.length-1][0]) return null;
+  const type = routeOf(trip).type;
+  const lateral = type===3 ? 2.6 : 0;
   let lo=0, hi=st.length-1;
   while (lo < hi){
     const mid=(lo+hi)>>1;
     if (st[mid][1] <= t) lo=mid+1; else hi=mid;
   }
   const i = Math.max(0, lo-1);
-  const cur = st[i];
+  const cur = st[i], nxt = st[i+1];
+  const tunnel = type===2 && TUNNEL_STOPS.has(cur[4]) &&
+                 (!nxt || TUNNEL_STOPS.has(nxt[4]));
   if (t <= cur[1] || i === st.length-1){
-    const nxt = st[i+1];
-    return {lon:cur[2], lat:cur[3], atStop:cur[4], next:nxt?.[4], nextArr:nxt?.[0],
-            bearing: nxt ? bearingOf([cur[2],cur[3]],[nxt[2],nxt[3]]) : null};
+    const seg = nxt ? segmentFor(cur, nxt) : segmentFor(st[i-1], cur);
+    const dist = nxt ? 0 : seg.total;
+    const p = pointAtDist(seg, dist, lateral);
+    return {...p, seg, dist, lateral, tunnel, atStop:cur[4],
+            next:nxt?.[4], nextArr:nxt?.[0]};
   }
-  const nxt = st[i+1];
+  const seg = segmentFor(cur, nxt);
   const span = nxt[0]-cur[1];
   const x = span>0 ? ease(Math.min(1,(t-cur[1])/span)) : 1;
-  const p = pointAlong(segmentFor(cur, nxt), x);
-  return {...p, atStop:null, next:nxt[4], nextArr:nxt[0]};
-}
-function smoothBearing(id, target, dt){
-  if (target === null || target === undefined) return state.bearings.get(id) ?? 0;
-  const prev = state.bearings.get(id);
-  if (prev === undefined){ state.bearings.set(id, target); return target; }
-  let diff = ((target - prev + 540) % 360) - 180;
-  const next = prev + diff * Math.min(1, dt*3.5);   // ~0.3 s heading lag
-  state.bearings.set(id, next);
-  return next;
+  const dist = x * seg.total;
+  const p = pointAtDist(seg, dist, lateral);
+  return {...p, seg, dist, lateral, tunnel, atStop:null,
+          next:nxt[4], nextArr:nxt[0]};
 }
 
 function routeOf(trip){ return state.data.routes[trip.route]; }
@@ -396,7 +563,7 @@ function colorOf(trip){
   return "#38618c";
 }
 
-let lastTs = null, lastFollow = 0;
+let lastTs = null, lastFollow = 0, lastRiver = 0;
 function tick(ts){
   if (lastTs === null) lastTs = ts;
   const dt = Math.min(0.1, (ts-lastTs)/1000); lastTs = ts;
@@ -407,6 +574,13 @@ function tick(ts){
   }
   $("clock").textContent = fmt(state.t);
   renderVehicles(ts, dt);
+  if (state.opts.rivers && map.getLayer("river-flow") && ts - lastRiver > 140){
+    lastRiver = ts;
+    const phase = (ts/140|0) % 4;
+    map.setPaintProperty("river-flow", "line-dasharray",
+      [[1.6,1.6],[1.2,0.4,0.4,1.2],[0.8,0.8,0.8,0.8],[0.4,1.2,1.2,0.4]][phase]);
+  }
+  if (state.opts.rain) drawRain();
   requestAnimationFrame(tick);
 }
 
@@ -425,13 +599,14 @@ function renderVehicles(ts, dt){
     if (pos.lon<12.335||pos.lon>12.425||pos.lat<51.318||pos.lat>51.362) continue;
     if (r.type===0) nTram++; else if (r.type===2) nTrain++; else nBus++;
     seen.add(trip.id);
-    vehicles.push({type:r.type, lon:pos.lon, lat:pos.lat,
-                   bearing:smoothBearing(trip.id, pos.bearing, dt)});
+    vehicles.push({type:r.type, seg:pos.seg, dist:pos.dist,
+                   lateral:pos.lateral, tunnel:pos.tunnel});
     let m = state.markers.get(trip.id);
     if (!m){
       const el = document.createElement("button");
       el.className = "veh" + (r.type===3 ? " bus" : "");
-      el.innerHTML = `<span class="pill" style="background:${colorOf(trip)}">${r.name}</span>`;
+      el.innerHTML = `<span class="pill" style="background:${colorOf(trip)}">${r.name}</span>` +
+                     `<span class="tunnel-tag">in City Tunnel</span>`;
       el.title = `${modeName(r.type)} ${r.name} → ${trip.headsign}`;
       el.addEventListener("click", ev => { ev.stopPropagation(); select(trip); });
       m = new maplibregl.Marker({element:el, offset:[0,-26]})
@@ -440,6 +615,7 @@ function renderVehicles(ts, dt){
     }
     m.setLngLat([pos.lon,pos.lat]);
     m.getElement().classList.toggle("sel", state.selected?.id === trip.id);
+    m.getElement().classList.toggle("tunnel", !!pos.tunnel);
     if (state.follow && state.selected?.id === trip.id && ts-lastFollow > 600){
       lastFollow = ts;
       map.easeTo({center:[pos.lon,pos.lat], duration:650});
@@ -448,7 +624,7 @@ function renderVehicles(ts, dt){
   }
   state.vehicles = vehicles;
   for (const [id,m] of state.markers){
-    if (!seen.has(id)){ m.remove(); state.markers.delete(id); state.bearings.delete(id); }
+    if (!seen.has(id)){ m.remove(); state.markers.delete(id); }
   }
   $("countTram").textContent = nTram;
   $("countBus").textContent = nBus;
@@ -475,7 +651,8 @@ function select(trip){
 function updateCard(trip, pos){
   const r = routeOf(trip);
   $("cardTitle").textContent = `${modeName(r.type)} ${r.name} → ${trip.headsign}`;
-  $("cardBody").textContent = `Scheduled · ${r.agency}`;
+  $("cardBody").textContent = `Scheduled · ${r.agency}` +
+    (pos.tunnel ? " · inside City Tunnel (shown as ghost)" : "");
   $("cardNext").textContent = pos.atStop
     ? `At ${pos.atStop}` + (pos.next ? ` · next ${pos.next} ${fmt(pos.nextArr).slice(0,5)}` : "")
     : `Next stop ${pos.next} · ${fmt(pos.nextArr).slice(0,5)}`;
@@ -507,11 +684,63 @@ $("play").onclick = () => { state.playing=!state.playing; $("play").textContent 
 $("back").onclick = () => { state.t = Math.max(0, state.t-300); $("slider").value=state.t; drawHistogram(); };
 $("fwd").onclick  = () => { state.t = Math.min(86399, state.t+300); $("slider").value=state.t; drawHistogram(); };
 $("speed").onchange = e => state.speed = +e.target.value;
-$("slider").oninput = e => { state.t = +e.target.value; state.bearings.clear(); drawHistogram(); };
+$("slider").oninput = e => { state.t = +e.target.value; drawHistogram(); };
 $("camera").onchange = e => map.flyTo({...CAMERAS[e.target.value], duration:1600});
 $("aboutBtn").onclick = () => {
   const a=$("about"); a.style.display = a.style.display==="block" ? "none" : "block";
+  $("layers").style.display = "none";
 };
+$("layersBtn").onclick = () => {
+  const a=$("layers"); a.style.display = a.style.display==="block" ? "none" : "block";
+  $("about").style.display = "none";
+};
+$("optStyle").onchange = e => setBaseStyle(e.target.value);
+$("opt3d").onchange = e => {
+  state.opts.buildings3d = e.target.checked;
+  if (!e.target.checked && map.getLayer("3d-buildings")) map.removeLayer("3d-buildings");
+  else addMapLayers();
+};
+$("optLandmarks").onchange = e => { state.opts.landmarks = e.target.checked; updateLandmarks(); };
+$("optWater").onchange = e => {
+  state.opts.water = e.target.checked;
+  if (!e.target.checked && map.getLayer("water-colour")) map.removeLayer("water-colour");
+  else addMapLayers();
+};
+$("optRivers").onchange = e => {
+  state.opts.rivers = e.target.checked;
+  if (!e.target.checked && map.getLayer("river-flow")) map.removeLayer("river-flow");
+  else addMapLayers();
+};
+$("optClouds").onchange = e => state.opts.clouds = e.target.checked;
+$("optBirds").onchange = e => state.opts.birds = e.target.checked;
+$("optRain").onchange = e => {
+  state.opts.rain = e.target.checked;
+  $("rain").style.display = e.target.checked ? "block" : "none";
+};
+$("optNight").onchange = e => {
+  state.opts.night = e.target.checked;
+  document.body.classList.toggle("night", e.target.checked);
+  setBaseStyle(e.target.checked ? "dark" : $("optStyle").value);
+};
+const rainDrops = Array.from({length:220}, () => ({
+  x:Math.random(), y:Math.random(), v:0.55+Math.random()*0.5, l:10+Math.random()*14}));
+function drawRain(){
+  const c = $("rain");
+  if (c.width !== innerWidth || c.height !== innerHeight){
+    c.width = innerWidth; c.height = innerHeight;
+  }
+  const ctx = c.getContext("2d");
+  ctx.clearRect(0,0,c.width,c.height);
+  ctx.strokeStyle = "rgba(160,195,235,0.55)"; ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  for (const d of rainDrops){
+    d.y += d.v/60; d.x += 0.0009;
+    if (d.y > 1){ d.y = -0.02; d.x = Math.random(); }
+    const x = d.x*c.width, y = d.y*c.height;
+    ctx.moveTo(x, y); ctx.lineTo(x-2.5, y+d.l);
+  }
+  ctx.stroke();
+}
 $("modeTram").onclick = () => { state.showTram=!state.showTram; $("modeTram").classList.toggle("off",!state.showTram); };
 $("modeBus").onclick  = () => { state.showBus=!state.showBus;  $("modeBus").classList.toggle("off",!state.showBus); };
 $("modeTrain").onclick= () => { state.showTrain=!state.showTrain;$("modeTrain").classList.toggle("off",!state.showTrain); };
