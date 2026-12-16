@@ -34,7 +34,7 @@
   #hist{width:100%;height:34px;display:block;margin-top:8px}
   #slider{width:100%;accent-color:#1a56db;margin:2px 0 0}
   .ticks{display:flex;justify-content:space-between;color:#8494a7;font-size:11px;font-variant-numeric:tabular-nums}
-  #card{right:16px;bottom:132px;width:300px;display:none}
+  #card{right:16px;bottom:168px;width:300px;display:none}
   #card h2{margin:0 0 4px;font-size:18px}#card p{margin:3px 0;color:#52657a;font-size:14px}
   #card .close{position:absolute;top:8px;right:10px;border:0;background:none;font-size:18px;cursor:pointer;color:#66788c}
   #about{left:16px;top:190px;width:min(380px,calc(100% - 32px));display:none;font-size:14px;line-height:1.45}
@@ -67,12 +67,21 @@
   body.night #about p,body.night #card p,body.night #layers label{color:#c3d0df}
   .maplibregl-ctrl-attrib{font-size:10px}
   @media(max-width:700px){
-    #head{max-width:230px;padding:11px 13px}#head h1{font-size:21px}
-    #modes{top:auto;bottom:185px;right:12px;flex-direction:column}
-    .mode{min-width:92px;padding:6px 9px}
-    #about{top:150px}
-    #card{bottom:290px;width:calc(100% - 24px);right:12px}
+    #head{top:10px;left:10px;max-width:calc(100% - 20px);padding:10px 12px}
+    #head h1{font-size:20px;display:inline}
+    #head .sub{display:inline;margin-left:8px;font-size:12px}
+    #head .badge{margin-top:6px}
+    #camera{max-width:128px}
+    #modes{top:auto;bottom:198px;right:10px;flex-direction:row;padding:6px;gap:6px}
+    .mode{min-width:0;padding:6px 8px}.mode b{font-size:13px}.mode span{display:none}
+    #about,#layers{top:148px;left:10px;width:calc(100% - 20px)}
+    #card{bottom:232px;width:calc(100% - 20px);right:10px;left:10px}
+    #controls{bottom:10px;width:calc(100% - 20px);padding:10px 12px 8px}
+    #clock{font-size:17px;min-width:78px}
     #date{display:none}
+    .veh .pill{font-size:10px;padding:4px 6px}
+    .landmark .name{font-size:10px}
+    .maplibregl-ctrl-bottom-right{bottom:238px}
   }
 </style>
 </head>
@@ -105,27 +114,17 @@
     </select>
     <button class="ctl" id="aboutBtn">About</button>
     <button class="ctl" id="layersBtn">Layers</button>
+    <button class="ctl" id="rainBtn" title="Rain on/off" aria-pressed="false">🌧</button>
   </div>
 </header>
 
 <section class="panel" id="layers">
   <h2>Map &amp; effects</h2>
-  <label style="display:block">Base map
-    <select id="optStyle">
-      <option value="colour" selected>Colourful</option>
-      <option value="bright">Bright</option>
-      <option value="mono">Black &amp; white</option>
-      <option value="satellite">Satellite</option>
-      <option value="dark">Dark</option>
-    </select>
-  </label>
-  <label><input type="checkbox" id="opt3d" checked> 3D buildings (LoD2)</label>
+  <label><input type="checkbox" id="opt3d" checked> 3D buildings</label>
+  <label><input type="checkbox" id="optStops" checked> Stops &amp; tram lines</label>
   <label><input type="checkbox" id="optLandmarks" checked> Landmarks</label>
   <label><input type="checkbox" id="optWater" checked> Colourful water</label>
   <label><input type="checkbox" id="optRivers" checked> Animated rivers</label>
-  <label><input type="checkbox" id="optClouds"> Clouds</label>
-  <label><input type="checkbox" id="optBirds"> Birds</label>
-  <label><input type="checkbox" id="optRain"> Rain</label>
   <label><input type="checkbox" id="optNight"> Night mode</label>
 </section>
 
@@ -142,13 +141,12 @@
      Mitteldeutschland trains move between their scheduled stop times,
      following OpenStreetMap track and road geometry. Exact passing
      points are interpolated, and S-Bahn trains in the City Tunnel are
-     shown as a ghost with an “in City Tunnel” tag.</p>
+     shown only as a number pill with an “in City Tunnel” tag.</p>
   <p><b>Data:</b> DELFI e.V. timetable via gtfs.de (CC BY 4.0) — LVB,
      Regionalbus Leipzig and S-Bahn Mitteldeutschland. Geometry and map
      © OpenStreetMap contributors, tiles by OpenFreeMap. Operator names
      for identification only. Vehicle models are stylised.</p>
-  <p><b>Next:</b> recorded-delay replay from archived realtime data and
-     Leipzig LoD2 buildings.</p>
+  <p><b>Next:</b> recorded-delay replay from archived realtime data.</p>
 </section>
 
 <section class="panel" id="card">
@@ -205,7 +203,7 @@ const state = {t:28800, playing:true, speed:5, showTram:true, showBus:true, show
                selected:null, follow:false, data:null, markers:new Map(),
                bearings:new Map(), vehicles:[],
                opts:{style:"colour", buildings3d:true, landmarks:true, water:true,
-                     rivers:true, clouds:false, birds:false, rain:false, night:false}};
+                     rivers:true, stops:true, rain:false, night:false}};
 const $ = id => document.getElementById(id);
 const STYLES = {
   colour:"https://tiles.openfreemap.org/styles/liberty",
@@ -250,26 +248,21 @@ map.addControl(new maplibregl.NavigationControl({visualizePitch:true}), "bottom-
 // LVB yellow tram (3 articulated segments), LVB yellow bus,
 // white S-Bahn Mitteldeutschland train (2 cars, green stripe).
 const PARTS = {
-  tramBody:  {size:[9.6,2.4,2.5],  z:1.75, color:0xffd200, cap:560},
-  tramWin:   {size:[9.0,2.46,0.95],z:2.35, color:0x1c2733, cap:560},
-  tramRoof:  {size:[9.2,2.1,0.35], z:3.15, color:0xb9bec4, cap:560},
-  tramCab:   {size:[0.5,2.3,1.7],  z:1.95, color:0x1c2733, cap:190},
-  tramPant:  {size:[2.6,0.14,0.14],z:3.95, color:0x333a42, cap:190},
-  busBody:   {size:[12,2.55,2.3],  z:1.65, color:0xffd200, cap:340},
-  busWin:    {size:[11.2,2.61,0.95],z:2.25,color:0x1c2733, cap:340},
-  busRoof:   {size:[11.4,2.3,0.3], z:2.95, color:0xe8e8e8, cap:340},
-  busSkirt:  {size:[11.6,2.4,0.55],z:0.42, color:0x2b2f36, cap:340},
-  sbBody:    {size:[25,2.9,3.1],   z:2.15, color:0xf4f6f7, cap:60},
-  sbWin:     {size:[23.5,2.96,1.0],z:2.85, color:0x1c2733, cap:60},
-  sbStripe:  {size:[25.02,2.94,0.55],z:1.55,color:0x009036, cap:60},
-  sbRoof:    {size:[24,2.5,0.4],   z:3.85, color:0x9aa1a8, cap:60},
-  sbCab:     {size:[0.6,2.8,2.2],  z:2.3,  color:0x1c2733, cap:30},
-  sbGhostBody:{size:[25,2.9,3.1],  z:2.15, color:0xdfe9f2, cap:60, opacity:0.38},
-  sbGhostStripe:{size:[25.02,2.94,0.55],z:1.55,color:0x009036,cap:60,opacity:0.55},
-  sbGhostWin:{size:[23.5,2.96,1.0],z:2.85, color:0x35506b, cap:60, opacity:0.45},
-  headlight: {size:[0.4,1.7,0.45], z:1.15, color:0xffe9a8, cap:420, emissive:0xffca55},
-  cloud:     {size:[1,1,1], z:0, color:0xffffff, cap:60, opacity:0.55, geo:"sphere", emissive:0xbbbbbb},
-  bird:      {size:[1.6,0.5,0.25], z:0, color:0x26313d, cap:40},
+  tramBody:  {size:[9.6,2.4,2.5],  z:1.75, color:0xffd200, cap:900},
+  tramWin:   {size:[9.0,2.46,0.95],z:2.35, color:0x1c2733, cap:900},
+  tramRoof:  {size:[9.2,2.1,0.35], z:3.15, color:0xb9bec4, cap:900},
+  tramCab:   {size:[0.5,2.3,1.7],  z:1.95, color:0x1c2733, cap:320},
+  tramPant:  {size:[2.6,0.14,0.14],z:3.95, color:0x333a42, cap:320},
+  busBody:   {size:[12,2.55,2.3],  z:1.65, color:0xffd200, cap:520},
+  busWin:    {size:[11.2,2.61,0.95],z:2.25,color:0x1c2733, cap:520},
+  busRoof:   {size:[11.4,2.3,0.3], z:2.95, color:0xe8e8e8, cap:520},
+  busSkirt:  {size:[11.6,2.4,0.55],z:0.42, color:0x2b2f36, cap:520},
+  sbBody:    {size:[25,2.9,3.1],   z:2.15, color:0xf4f6f7, cap:90},
+  sbWin:     {size:[23.5,2.96,1.0],z:2.85, color:0x1c2733, cap:90},
+  sbStripe:  {size:[25.02,2.94,0.55],z:1.55,color:0x009036, cap:90},
+  sbRoof:    {size:[24,2.5,0.4],   z:3.85, color:0x9aa1a8, cap:90},
+  sbCab:     {size:[0.6,2.8,2.2],  z:2.3,  color:0x1c2733, cap:45},
+  headlight: {size:[0.4,1.7,0.45], z:1.15, color:0xffe9a8, cap:700, emissive:0xffca55},
 };
 const vehicleLayer = {
   id:"vehicles-3d", type:"custom", renderingMode:"3d",
@@ -305,14 +298,14 @@ const vehicleLayer = {
     const counts = {};
     for (const name in this.pools) counts[name] = 0;
     // exaggerate a little when zoomed out so models stay readable
-    const zoomScale = Math.min(3.4, Math.max(1.35, Math.pow(2, 16.2 - this.map.getZoom())));
+    const zoomScale = Math.min(1.9, Math.max(1.0, Math.pow(2, 15.6 - this.map.getZoom())));
     const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(),
           e = new THREE.Euler(), v = new THREE.Vector3(), sc = new THREE.Vector3();
     const put = (part, lon, lat, bearingDeg, altM=0, scaleXYZ=null) => {
       const pool = this.pools[part];
       if (!pool || counts[part] >= PARTS[part].cap) return;
       const rad = bearingDeg * Math.PI/180;
-      const mc = maplibregl.MercatorCoordinate.fromLngLat([lon, lat], altM);
+      const mc = maplibregl.MercatorCoordinate.fromLngLat([lon, lat], altM + 0.35);
       const s = mc.meterInMercatorCoordinateUnits() * zoomScale;
       e.set(0, 0, rad - Math.PI/2);
       q.setFromEuler(e);
@@ -340,9 +333,7 @@ const vehicleLayer = {
         for (const part of ["busBody","busWin","busRoof","busSkirt"]) putArc(part, veh, 0);
         if (state.opts.night) putArc("headlight", veh, 6.2);
       } else if (veh.tunnel){
-        for (const off of [-13.2, 13.2]){
-          putArc("sbGhostBody", veh, off); putArc("sbGhostWin", veh, off); putArc("sbGhostStripe", veh, off);
-        }
+        // underground: number pill only, no 3D model
       } else {
         for (const off of [-13.2, 13.2]){
           putArc("sbBody", veh, off); putArc("sbWin", veh, off);
@@ -350,27 +341,6 @@ const vehicleLayer = {
         }
         putArc("sbCab", veh, 26.2);
         if (state.opts.night) putArc("headlight", veh, 26.6);
-      }
-    }
-    const now = performance.now()/1000;
-    if (state.opts.clouds){
-      for (let i=0;i<16;i++){
-        const seed = i*37.7;
-        const lon = 12.325 + ((seed + now*0.00045) % 0.11);
-        const lat = 51.322 + ((i*53.3) % 100)/100*0.038;
-        const alt = 260 + (i%4)*45;
-        put("cloud", lon, lat, 90, alt, [58,32,15]);
-        put("cloud", lon+0.0009, lat+0.0003, 90, alt+10, [40,24,12]);
-        put("cloud", lon-0.0008, lat-0.0002, 90, alt+7, [36,22,11]);
-      }
-    }
-    if (state.opts.birds){
-      for (let i=0;i<18;i++){
-        const cx = 12.360 + (i%6)*0.008, cy = 51.330 + Math.floor(i/6)*0.009;
-        const a = now*0.25 + i*2.4, r = 0.0022 + (i%3)*0.0007;
-        const lon = cx + Math.cos(a)*r, lat = cy + Math.sin(a)*r*0.7;
-        const heading = (Math.atan2(Math.cos(a)*0.7, -Math.sin(a))*180/Math.PI + 360) % 360;
-        put("bird", lon, lat, heading, 65 + (i%5)*9, [2.2, 2.2+Math.sin(now*9+i)*0.9, 2.2]);
       }
     }
     for (const [name, pool] of Object.entries(this.pools)){
@@ -384,187 +354,30 @@ const vehicleLayer = {
   },
 };
 
-// ---- LoD2 buildings (Stadt Leipzig, dl-de/by-2-0) -------------------------
-// Meshopt-encoded 2 km tiles in public/lod2/, loaded lazily for the view.
-const lod2 = {tiles:new Map(), loading:new Set(), decoder:null, index:null};
-function utm33ToLonLat(e, n){
-  const a=6378137, f=1/298.257222101, k0=0.9996, lon0=15*Math.PI/180;
-  const e2=f*(2-f), ep2=e2/(1-e2);
-  const x=(e-500000)/k0, m=n/k0;
-  const mu=m/(a*(1-e2/4-3*e2*e2/64-5*e2*e2*e2/256));
-  const e1=(1-Math.sqrt(1-e2))/(1+Math.sqrt(1-e2));
-  const fp=mu+(3*e1/2-27*e1**3/32)*Math.sin(2*mu)+(21*e1*e1/16-55*e1**4/32)*Math.sin(4*mu)
-          +(151*e1**3/96)*Math.sin(6*mu);
-  const sf=Math.sin(fp), cf=Math.cos(fp), tf=Math.tan(fp);
-  const nu=a/Math.sqrt(1-e2*sf*sf), rho=a*(1-e2)/Math.pow(1-e2*sf*sf,1.5);
-  const t2=tf*tf, c=ep2*cf*cf, d=x/nu;
-  const lat=fp-(nu*tf/rho)*(d*d/2-(5+3*t2+10*c-4*c*c-9*ep2)*d**4/24
-            +(61+90*t2+298*c+45*t2*t2-252*ep2-3*c*c)*d**6/720);
-  const lon=lon0+(d-(1+2*t2+c)*d**3/6+(5-2*c+28*t2-8*c*c+8*ep2+24*t2*t2)*d**5/120)/cf;
-  return [lon*180/Math.PI, lat*180/Math.PI];
-}
-function lonLatToUtm33(lon, lat){
-  const a=6378137, f=1/298.257222101, k0=0.9996;
-  const e2=f*(2-f), ep2=e2/(1-e2);
-  const phi=lat*Math.PI/180, lam=(lon-15)*Math.PI/180;
-  const sf=Math.sin(phi), cf=Math.cos(phi), tf=Math.tan(phi);
-  const nu=a/Math.sqrt(1-e2*sf*sf);
-  const m=a*((1-e2/4-3*e2*e2/64-5*e2**3/256)*phi
-        -(3*e2/8+3*e2*e2/32+45*e2**3/1024)*Math.sin(2*phi)
-        +(15*e2*e2/256+45*e2**3/1024)*Math.sin(4*phi)
-        -(35*e2**3/3072)*Math.sin(6*phi));
-  const t2=tf*tf, c=ep2*cf*cf, A=lam*cf;
-  const e=500000+k0*nu*(A+(1-t2+c)*A**3/6+(5-18*t2+t2*t2+72*c-58*ep2)*A**5/120);
-  const n=k0*(m+nu*tf*(A*A/2+(5-t2+9*c+4*c*c)*A**4/24
-        +(61-58*t2+t2*t2+600*c-330*ep2)*A**6/720));
-  return [e, n];
-}
-const LOD2_PALETTE = [
-  [196,168,148],[190,162,142],[202,176,156],[186,158,140],[194,170,150],
-  [246,242,234],[244,239,230],[247,244,238],[243,237,228],[245,241,233],
-].map(c => c.map(v => v/255));
-const lod2Layer = {
-  id:"lod2-buildings", type:"custom", renderingMode:"3d",
-  onAdd(map, gl){
-    this.map = map;
-    this.renderer = new THREE.WebGLRenderer({canvas:map.getCanvas(), context:gl, antialias:true});
-    this.renderer.autoClear = false;
-    this.scene = new THREE.Scene();
-    this.camera = new THREE.Camera();
-    this.material = new THREE.ShaderMaterial({
-      uniforms:{uNight:{value:0}},
-      vertexShader:`
-        attribute vec3 aColor; attribute vec3 aNormal;
-        varying vec3 vNormal; varying vec3 vColor;
-        void main(){
-          vColor = aColor;
-          vNormal = aNormal;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }`,
-      fragmentShader:`
-        precision highp float;
-        varying vec3 vNormal; varying vec3 vColor;
-        uniform float uNight;
-        vec3 palette(float i){
-          ${LOD2_PALETTE.map((c,i)=>`if (i < ${i}.5) return vec3(${c.map(v=>v.toFixed(3)).join(",")});`).join("\n          ")}
-          return vec3(0.85,0.8,0.72);
-        }
-        void main(){
-          vec3 n = normalize(vNormal);
-          if (n.z < 0.0) n = -n;
-          float diff = 0.90 + 0.10 * max(0.0, dot(n, normalize(vec3(-0.45,0.55,0.72))));
-          float sky = 0.92 + 0.08 * n.z;
-          vec3 col = vColor * diff * sky;
-          col = pow(col, vec3(0.92));
-          col = mix(col, col * vec3(0.32,0.38,0.55), uNight);
-          gl_FragColor = vec4(col, 1.0);
-        }`,
-      extensions:{derivatives:true},
-    });
-    map.on("moveend", () => updateLod2Tiles());
-    updateLod2Tiles();
-  },
-  render(gl, matrix){
-    this.material.uniforms.uNight.value = state.opts.night ? 1 : 0;
-    this.camera.projectionMatrix = new THREE.Matrix4().fromArray(matrix);
-    this.renderer.resetState();
-    this.renderer.render(this.scene, this.camera);
-  },
-};
-async function lod2Decoder(){
-  if (!lod2.decoder){
-    const mod = await import("https://unpkg.com/meshoptimizer@1.3.0/meshopt_decoder.mjs");
-    lod2.decoder = mod.MeshoptDecoder;
-    await lod2.decoder.ready;
-  }
-  return lod2.decoder;
-}
-async function loadLod2Tile(tx, ty){
-  const key = tx + "_" + ty;
-  if (lod2.tiles.has(key) || lod2.loading.has(key)) return;
-  lod2.loading.add(key);
-  try {
-    const [dec, res] = await Promise.all([
-      lod2Decoder(), fetch(`lod2/${key}.b64`)]);
-    if (!res.ok) return;
-    const b64 = await res.text();
-    const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-    const dv = new DataView(bin.buffer);
-    const nv = dv.getUint32(4, true), ni = dv.getUint32(8, true);
-    const originE = dv.getFloat64(12, true), originN = dv.getFloat64(20, true);
-    const encVLen = dv.getUint32(32, true), encILen = dv.getUint32(36, true);
-    const verts = new Uint8Array(nv * 12);
-    dec.decodeVertexBuffer(verts, nv, 12, bin.subarray(40, 40 + encVLen));
-    const idxBytes = new Uint8Array(ni * 4);
-    dec.decodeIndexBuffer(idxBytes, ni, 4, bin.subarray(40 + encVLen, 40 + encVLen + encILen));
-    const idx = new Uint32Array(idxBytes.buffer);
-    // tile centre in mercator for a stable local frame
-    const [clon, clat] = utm33ToLonLat(originE + 1000, originN + 1000);
-    const centre = maplibregl.MercatorCoordinate.fromLngLat([clon, clat], 0);
-    const mScale = centre.meterInMercatorCoordinateUnits();
-    const pos = new Float32Array(nv * 3), col = new Float32Array(nv * 3), nor = new Float32Array(nv * 3);
-    const vdv = new DataView(verts.buffer);
-    for (let i = 0; i < nv; i++){
-      const e = originE + vdv.getInt16(i*12, true) / 10;
-      const n = originN + vdv.getInt16(i*12 + 2, true) / 10;
-      const z = 90 + vdv.getInt16(i*12 + 4, true) / 10;
-      const [lon, lat] = utm33ToLonLat(e, n);
-      const mc = maplibregl.MercatorCoordinate.fromLngLat([lon, lat], z - 110);
-      pos[i*3]   = (mc.x - centre.x) / mScale;
-      pos[i*3+1] = (mc.y - centre.y) / mScale;
-      pos[i*3+2] = (mc.z - centre.z) / mScale;
-      const pal = LOD2_PALETTE[verts[i*12 + 6]]; col[i*3] = pal[0]; col[i*3+1] = pal[1]; col[i*3+2] = pal[2];
-      nor[i*3] = vdv.getInt8(i*12 + 7) / 127;
-      nor[i*3+1] = vdv.getInt8(i*12 + 8) / 127;
-      nor[i*3+2] = vdv.getInt8(i*12 + 9) / 127;
+function networkGeoJSON(){
+  const feats = [], seenSeg = new Set(), stopMode = new Map();
+  for (const trip of state.data.trips){
+    const r = routeOf(trip);
+    for (const s of trip.stops){
+      const mode = r.type===0 ? "tram" : r.type===2 ? "sbahn" : "bus";
+      if (!stopMode.has(s[4]) || mode==="tram")
+        stopMode.set(s[4],{lon:s[2],lat:s[3],name:s[4],mode});
     }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute("aColor", new THREE.BufferAttribute(col, 3));
-    geo.setAttribute("aNormal", new THREE.BufferAttribute(nor, 3));
-    geo.setIndex(new THREE.BufferAttribute(idx, 1));
-    const mesh = new THREE.Mesh(geo, lod2Layer.material);
-    mesh.matrixAutoUpdate = false; mesh.frustumCulled = false;
-    mesh.matrix.makeTranslation(centre.x, centre.y, centre.z)
-      .multiply(new THREE.Matrix4().makeScale(mScale, mScale, mScale));
-    lod2Layer.scene.add(mesh);
-    lod2.tiles.set(key, mesh);
-    map.triggerRepaint();
-  } catch (err) {
-    console.warn("LoD2 tile failed", key, err);
-  } finally {
-    lod2.loading.delete(key);
-  }
-}
-function updateLod2Tiles(){
-  if (!state.opts.buildings3d || map.getZoom() < 12.8) return;
-  const b = map.getBounds();
-  const corners = [[b.getWest(),b.getSouth()],[b.getEast(),b.getSouth()],
-                   [b.getWest(),b.getNorth()],[b.getEast(),b.getNorth()]]
-    .map(([lon,lat]) => lonLatToUtm33(lon, lat));
-  const minE = Math.min(...corners.map(c=>c[0])) - 1000;
-  const maxE = Math.max(...corners.map(c=>c[0])) + 1000;
-  const minN = Math.min(...corners.map(c=>c[1])) - 1000;
-  const maxN = Math.max(...corners.map(c=>c[1])) + 1000;
-  const wanted = new Set();
-  for (let tx = Math.floor(minE/2000); tx <= Math.floor(maxE/2000); tx++)
-    for (let ty = Math.floor(minN/2000); ty <= Math.floor(maxN/2000); ty++)
-      wanted.add(tx + "_" + ty);
-  for (const [key, mesh] of lod2.tiles){
-    if (!wanted.has(key)){
-      lod2Layer.scene.remove(mesh);
-      mesh.geometry.dispose();
-      lod2.tiles.delete(key);
+    if (r.type !== 0) continue;
+    for (let i=0;i<trip.stops.length-1;i++){
+      const a=trip.stops[i], b=trip.stops[i+1];
+      const key=[a[4],b[4]].sort().join("|");
+      if (seenSeg.has(key)) continue;
+      seenSeg.add(key);
+      feats.push({type:"Feature",properties:{kind:"tramline"},
+        geometry:{type:"LineString",coordinates:segmentFor(a,b).pts}});
     }
   }
-  let budget = 14;
-  for (const key of wanted){
-    if (budget-- <= 0) break;
-    const [tx, ty] = key.split("_").map(Number);
-    loadLod2Tile(tx, ty);
-  }
+  for (const s of stopMode.values())
+    feats.push({type:"Feature",properties:{kind:"stop",name:s.name,mode:s.mode},
+      geometry:{type:"Point",coordinates:[s.lon,s.lat]}});
+  return {type:"FeatureCollection",features:feats};
 }
-
 let landmarkMarkers = [];
 function addMapLayers(){
   if (!map.getStyle()) return;
@@ -588,17 +401,13 @@ function addMapLayers(){
              "line-opacity":0.9, "line-dasharray":[1.6,1.6]},
       layout:{"line-cap":"round"}}, labelLayer);
   }
-  if (false && hasVector && state.opts.buildings3d && !map.getLayer("3d-buildings")){
+  if (hasVector && state.opts.buildings3d && !map.getLayer("3d-buildings")){
     map.addLayer({
       id:"3d-buildings", type:"fill-extrusion", source:"openmaptiles",
       "source-layer":"building", minzoom:13,
       filter:["!=",["get","hide_3d"],true],
       paint:{
-        "fill-extrusion-color":["interpolate",["linear"],["get","render_height"],
-          0, state.opts.night ? "#39445a" : "#e6d7bd",
-          12, state.opts.night ? "#46536b" : "#d9c39c",
-          28, state.opts.night ? "#57667f" : "#c49a6b",
-          60, state.opts.night ? "#6d7e99" : "#a97e52"],
+        "fill-extrusion-color": state.opts.night ? "#3d4a61" : "#ddd3c2",
         "fill-extrusion-height":["coalesce",["get","render_height"],8],
         "fill-extrusion-base":["coalesce",["get","render_min_height"],0],
         "fill-extrusion-opacity":0.96,
@@ -624,13 +433,33 @@ function addMapLayers(){
   }
   if (!map.getSource("route-line")){
     map.addSource("route-line",{type:"geojson",data:{type:"FeatureCollection",features:[]}});
-    map.addLayer({id:"route-line",type:"line",source:"route-line",
-      paint:{"line-color":"#111","line-width":4,"line-opacity":0.85},
+    map.addLayer({id:"route-casing",type:"line",source:"route-line",
+      filter:["==",["geometry-type"],"LineString"],
+      paint:{"line-color":"#ffffff","line-width":9,"line-opacity":0.95},
       layout:{"line-cap":"round","line-join":"round"}});
+    map.addLayer({id:"route-line",type:"line",source:"route-line",
+      filter:["==",["geometry-type"],"LineString"],
+      paint:{"line-color":["get","color"],"line-width":5.5,"line-opacity":1},
+      layout:{"line-cap":"round","line-join":"round"}});
+    map.addLayer({id:"route-stops",type:"circle",source:"route-line",
+      filter:["==",["geometry-type"],"Point"],
+      paint:{"circle-radius":4.5,"circle-color":"#fff",
+             "circle-stroke-color":["get","color"],"circle-stroke-width":2.5}});
     if (state.selected) select(state.selected);
   }
-  if (state.opts.buildings3d && !map.getLayer("lod2-buildings"))
-    map.addLayer(lod2Layer, labelLayer);
+  if (state.data && state.opts.stops && !map.getSource("network")){
+    map.addSource("network",{type:"geojson",data:networkGeoJSON()});
+    map.addLayer({id:"tram-lines",type:"line",source:"network",
+      filter:["==",["get","kind"],"tramline"], minzoom:11,
+      paint:{"line-color":"#c8102e","line-width":["interpolate",["linear"],["zoom"],11,1,14,2.2,16,3],
+             "line-opacity":0.55},
+      layout:{"line-cap":"round","line-join":"round"}}, labelLayer);
+    map.addLayer({id:"stops",type:"circle",source:"network",
+      filter:["==",["get","kind"],"stop"], minzoom:12.8,
+      paint:{"circle-radius":["interpolate",["linear"],["zoom"],12.8,2,15,3.6,17,5],
+             "circle-color":["match",["get","mode"],"tram","#c8102e","sbahn","#007a33","#38618c"],
+             "circle-stroke-color":"#fff","circle-stroke-width":1.2}});
+  }
   if (!map.getLayer("vehicles-3d")) map.addLayer(vehicleLayer);
   updateLandmarks();
 }
@@ -703,6 +532,14 @@ function distM(a, b){
 const segCache = new Map();
 function segmentFor(cur, nxt){
   const key = `${cur[2].toFixed(5)},${cur[3].toFixed(5)}>${nxt[2].toFixed(5)},${nxt[3].toFixed(5)}`;
+  if (TUNNEL_STOPS.has(cur[4]) && TUNNEL_STOPS.has(nxt[4]) && !segCache.has(key)){
+    const order = ["Leipzig Hbf (tief)","Leipzig Markt","Leipzig Wilhelm-Leuschner-Platz","Leipzig Bayerischer Bahnhof"];
+    const i = order.indexOf(cur[4]), j = order.indexOf(nxt[4]);
+    const pts = TUNNEL_LINE.slice(Math.min(i,j), Math.max(i,j)+2);
+    const use = i < j ? pts : [...pts].reverse();
+    const cum=[0]; for (let k=1;k<use.length;k++) cum.push(cum[k-1]+distM(use[k-1],use[k]));
+    segCache.set(key,{pts:use,cum,total:cum[cum.length-1]||1});
+  }
   let seg = segCache.get(key);
   if (!seg){
     const pts = state.data.segments?.[key] || [[cur[2],cur[3]],[nxt[2],nxt[3]]];
@@ -854,8 +691,14 @@ function select(trip){
       if (!last || last[0]!==p[0] || last[1]!==p[1]) coords.push(p);
     }
   }
-  const line = {type:"Feature",geometry:{type:"LineString",coordinates:coords},properties:{}};
-  map.getSource("route-line").setData({type:"FeatureCollection",features:[line]});
+  const color = colorOf(trip);
+  const feats = [{type:"Feature",geometry:{type:"LineString",coordinates:coords},properties:{color}}];
+  for (const s of trip.stops)
+    feats.push({type:"Feature",geometry:{type:"Point",coordinates:[s[2],s[3]]},properties:{color}});
+  const src = map.getSource("route-line");
+  if (src) src.setData({type:"FeatureCollection",features:feats});
+  for (const id of ["route-casing","route-line","route-stops"])
+    if (map.getLayer(id)) map.moveLayer(id);
   $("card").style.display = "block";
   const pos = positionAt(trip, state.t);
   if (pos) updateCard(trip, pos);
@@ -864,7 +707,7 @@ function updateCard(trip, pos){
   const r = routeOf(trip);
   $("cardTitle").textContent = `${modeName(r.type)} ${r.name} → ${trip.headsign}`;
   $("cardBody").textContent = `Scheduled · ${r.agency}` +
-    (pos.tunnel ? " · inside City Tunnel (shown as ghost)" : "");
+    (pos.tunnel ? " · inside City Tunnel" : "");
   $("cardNext").textContent = pos.atStop
     ? `At ${pos.atStop}` + (pos.next ? ` · next ${pos.next} ${fmt(pos.nextArr).slice(0,5)}` : "")
     : `Next stop ${pos.next} · ${fmt(pos.nextArr).slice(0,5)}`;
@@ -906,11 +749,16 @@ $("layersBtn").onclick = () => {
   const a=$("layers"); a.style.display = a.style.display==="block" ? "none" : "block";
   $("about").style.display = "none";
 };
-$("optStyle").onchange = e => setBaseStyle(e.target.value);
 $("opt3d").onchange = e => {
   state.opts.buildings3d = e.target.checked;
-  if (!e.target.checked && map.getLayer("lod2-buildings")) map.removeLayer("lod2-buildings");
-  else { addMapLayers(); updateLod2Tiles(); }
+  if (!e.target.checked && map.getLayer("3d-buildings")) map.removeLayer("3d-buildings");
+  else addMapLayers();
+};
+$("optStops").onchange = e => {
+  state.opts.stops = e.target.checked;
+  for (const id of ["tram-lines","stops"])
+    if (map.getLayer(id)) map.setLayoutProperty(id,"visibility",e.target.checked?"visible":"none");
+  if (e.target.checked) addMapLayers();
 };
 $("optLandmarks").onchange = e => { state.opts.landmarks = e.target.checked; updateLandmarks(); };
 $("optWater").onchange = e => {
@@ -923,18 +771,18 @@ $("optRivers").onchange = e => {
   if (!e.target.checked && map.getLayer("river-flow")) map.removeLayer("river-flow");
   else addMapLayers();
 };
-$("optClouds").onchange = e => state.opts.clouds = e.target.checked;
-$("optBirds").onchange = e => state.opts.birds = e.target.checked;
-$("optRain").onchange = e => {
-  state.opts.rain = e.target.checked;
-  $("rain").style.display = e.target.checked ? "block" : "none";
+$("rainBtn").onclick = () => {
+  state.opts.rain = !state.opts.rain;
+  $("rain").style.display = state.opts.rain ? "block" : "none";
+  $("rainBtn").setAttribute("aria-pressed", state.opts.rain);
+  $("rainBtn").style.background = state.opts.rain ? "#dbeafe" : "";
 };
 $("optNight").onchange = e => {
   state.opts.night = e.target.checked;
   document.body.classList.toggle("night", e.target.checked);
-  setBaseStyle(e.target.checked ? "dark" : $("optStyle").value);
+  setBaseStyle(e.target.checked ? "dark" : "colour");
 };
-const rainDrops = Array.from({length:220}, () => ({
+const rainDrops = Array.from({length:340}, () => ({
   x:Math.random(), y:Math.random(), v:0.55+Math.random()*0.5, l:10+Math.random()*14}));
 function drawRain(){
   const c = $("rain");
@@ -943,7 +791,7 @@ function drawRain(){
   }
   const ctx = c.getContext("2d");
   ctx.clearRect(0,0,c.width,c.height);
-  ctx.strokeStyle = "rgba(160,195,235,0.55)"; ctx.lineWidth = 1.1;
+  ctx.strokeStyle = "rgba(140,185,240,0.8)"; ctx.lineWidth = 1.6;
   ctx.beginPath();
   for (const d of rainDrops){
     d.y += d.v/60; d.x += 0.0009;
@@ -965,7 +813,7 @@ $("followBtn").onclick = () => {
     if (pos) map.flyTo({center:[pos.lon,pos.lat], zoom:16.2, pitch:60, duration:1200});
   }
 };
-map.on("click", deselect);
+map.on("click", e => { if (!e.originalEvent.target.closest(".veh")) deselect(); });
 setInterval(drawHistogram, 4000);
 </script>
 </body>
