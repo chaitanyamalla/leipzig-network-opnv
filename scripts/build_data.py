@@ -15,7 +15,7 @@ OUT = ROOT / "public" / "data.json"
 SERVICE_DATE = date(2026, 12, 16)  # Wednesday
 AGENCIES = {"7f": "LVB", "4p": "Regionalbus Leipzig"}
 # Expanded clip box around Innenstadt / Hauptbahnhof / Bayerischer Bahnhof
-BBOX = (12.30, 51.30, 12.46, 51.38)  # minlon, minlat, maxlon, maxlat
+BBOX = (12.2366, 51.2381, 12.5425, 51.4482)  # Leipzig city boundary (OSM relation 62649)
 
 def rows(z, name):
     f = z.open(name)

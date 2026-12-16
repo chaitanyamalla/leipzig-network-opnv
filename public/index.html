@@ -45,6 +45,8 @@
     box-shadow:0 2px 7px rgba(0,0,0,.35);border:1.5px solid #fff;white-space:nowrap}
   .veh.bus .pill{font-weight:700;padding:4px 6px}
   .veh.sel .pill{background:#111!important}
+  body.zoomed-out .veh:not(.tunnel):not(.sel){display:none}
+  body.zoomed-out .landmark .name{font-size:10px}
   .veh.tunnel .pill{background:rgba(0,122,51,.75)!important;border-style:dashed}
   .veh .tunnel-tag{display:none;font-size:9px;font-weight:700;color:#fff;background:rgba(20,30,45,.78);
     border-radius:999px;padding:2px 6px;margin-top:2px;white-space:nowrap}
@@ -81,7 +83,7 @@
 
 <header class="panel" id="head">
   <h1>Leipzig</h1>
-  <div class="sub">Network replay · City centre</div>
+  <div class="sub">Network replay · Whole city</div>
   <span class="badge" id="dateBadge">Scheduled</span>
   <span class="badge warn">Not GPS</span>
   <div style="margin-top:10px;display:flex;gap:8px">
@@ -93,7 +95,13 @@
       <option value="thomas">Thomaskirche</option>
       <option value="bayer">Bayerischer Bahnhof</option>
       <option value="citytunnel">City Tunnel</option>
-      <option value="full">Full model</option>
+      <option value="full">Whole city</option>
+      <option value="gruenau">Grünau</option>
+      <option value="plagwitz">Plagwitz</option>
+      <option value="gohlis">Gohlis</option>
+      <option value="connewitz">Connewitz</option>
+      <option value="paunsdorf">Paunsdorf</option>
+      <option value="messe">Neue Messe</option>
     </select>
     <button class="ctl" id="aboutBtn">About</button>
     <button class="ctl" id="layersBtn">Layers</button>
@@ -182,7 +190,13 @@ const CAMERAS = {
   thomas:   {center:[12.3725,51.3395],zoom:15.8, pitch:60, bearing:-45},
   bayer:    {center:[12.381,51.3315], zoom:15.2, pitch:55, bearing:0},
   citytunnel:{center:[12.379,51.3380],zoom:15.0, pitch:58, bearing:-8},
-  full:     {center:[12.380,51.3400], zoom:12.7, pitch:45, bearing:0},
+  full:     {center:[12.390,51.3430], zoom:10.9, pitch:42, bearing:0},
+  gruenau:  {center:[12.285,51.3180], zoom:13.6, pitch:52, bearing:-10},
+  plagwitz: {center:[12.330,51.3300], zoom:14.2, pitch:55, bearing:15},
+  gohlis:   {center:[12.365,51.3650], zoom:14.2, pitch:55, bearing:-15},
+  connewitz:{center:[12.385,51.3050], zoom:14.0, pitch:55, bearing:10},
+  paunsdorf:{center:[12.460,51.3450], zoom:13.8, pitch:52, bearing:-20},
+  messe:    {center:[12.405,51.4000], zoom:13.8, pitch:52, bearing:0},
 };
 const TRAM_COLORS = {"1":"#e2001a","2":"#009036","3":"#f39200","4":"#951b81","7":"#009fe3",
   "8":"#e30613","9":"#6f2c91","10":"#00a19a","11":"#8a1538","12":"#f7a600","14":"#005ca9",
@@ -212,6 +226,11 @@ const LANDMARKS = [
   ["Bayerischer Bahnhof",12.3813,51.3299],["Zoo Leipzig",12.3697,51.3492],
   ["MDR / Media City",12.3864,51.3206],["Völkerschlachtdenkmal",12.4133,51.3122],
   ["Rosental",12.3630,51.3480],["Clara-Zetkin-Park",12.3550,51.3330],
+  ["Red Bull Arena",12.3483,51.3458],["Palmengarten",12.3400,51.3370],
+  ["Panometer",12.3878,51.3189],["Neue Messe",12.4050,51.3960],
+  ["Auensee",12.3150,51.3720],["Cospudener See",12.3300,51.2700],
+  ["Grünau",12.2850,51.3180],["Paunsdorf",12.4600,51.3450],
+  ["Engelsdorf",12.4900,51.3350],["Wiederitzsch",12.3750,51.4050],
 ];
 const TUNNEL_STOPS = new Set(["Leipzig Hbf (tief)","Leipzig Markt",
   "Leipzig Wilhelm-Leuschner-Platz","Leipzig Bayerischer Bahnhof"]);
@@ -231,15 +250,15 @@ map.addControl(new maplibregl.NavigationControl({visualizePitch:true}), "bottom-
 // LVB yellow tram (3 articulated segments), LVB yellow bus,
 // white S-Bahn Mitteldeutschland train (2 cars, green stripe).
 const PARTS = {
-  tramBody:  {size:[9.6,2.4,2.5],  z:1.75, color:0xffd200, cap:420},
-  tramWin:   {size:[9.0,2.46,0.95],z:2.35, color:0x1c2733, cap:420},
-  tramRoof:  {size:[9.2,2.1,0.35], z:3.15, color:0xb9bec4, cap:420},
-  tramCab:   {size:[0.5,2.3,1.7],  z:1.95, color:0x1c2733, cap:140},
-  tramPant:  {size:[2.6,0.14,0.14],z:3.95, color:0x333a42, cap:140},
-  busBody:   {size:[12,2.55,2.3],  z:1.65, color:0xffd200, cap:220},
-  busWin:    {size:[11.2,2.61,0.95],z:2.25,color:0x1c2733, cap:220},
-  busRoof:   {size:[11.4,2.3,0.3], z:2.95, color:0xe8e8e8, cap:220},
-  busSkirt:  {size:[11.6,2.4,0.55],z:0.42, color:0x2b2f36, cap:220},
+  tramBody:  {size:[9.6,2.4,2.5],  z:1.75, color:0xffd200, cap:560},
+  tramWin:   {size:[9.0,2.46,0.95],z:2.35, color:0x1c2733, cap:560},
+  tramRoof:  {size:[9.2,2.1,0.35], z:3.15, color:0xb9bec4, cap:560},
+  tramCab:   {size:[0.5,2.3,1.7],  z:1.95, color:0x1c2733, cap:190},
+  tramPant:  {size:[2.6,0.14,0.14],z:3.95, color:0x333a42, cap:190},
+  busBody:   {size:[12,2.55,2.3],  z:1.65, color:0xffd200, cap:340},
+  busWin:    {size:[11.2,2.61,0.95],z:2.25,color:0x1c2733, cap:340},
+  busRoof:   {size:[11.4,2.3,0.3], z:2.95, color:0xe8e8e8, cap:340},
+  busSkirt:  {size:[11.6,2.4,0.55],z:0.42, color:0x2b2f36, cap:340},
   sbBody:    {size:[25,2.9,3.1],   z:2.15, color:0xf4f6f7, cap:60},
   sbWin:     {size:[23.5,2.96,1.0],z:2.85, color:0x1c2733, cap:60},
   sbStripe:  {size:[25.02,2.94,0.55],z:1.55,color:0x009036, cap:60},
@@ -248,7 +267,7 @@ const PARTS = {
   sbGhostBody:{size:[25,2.9,3.1],  z:2.15, color:0xdfe9f2, cap:60, opacity:0.38},
   sbGhostStripe:{size:[25.02,2.94,0.55],z:1.55,color:0x009036,cap:60,opacity:0.55},
   sbGhostWin:{size:[23.5,2.96,1.0],z:2.85, color:0x35506b, cap:60, opacity:0.45},
-  headlight: {size:[0.4,1.7,0.45], z:1.15, color:0xffe9a8, cap:260, emissive:0xffca55},
+  headlight: {size:[0.4,1.7,0.45], z:1.15, color:0xffe9a8, cap:420, emissive:0xffca55},
   cloud:     {size:[1,1,1], z:0, color:0xffffff, cap:60, opacity:0.55, geo:"sphere", emissive:0xbbbbbb},
   bird:      {size:[1.6,0.5,0.25], z:0, color:0x26313d, cap:40},
 };
@@ -406,6 +425,14 @@ function addMapLayers(){
       },
     }, labelLayer);
   }
+  if (state.data?.meta?.boundary && !map.getSource("city-boundary")){
+    map.addSource("city-boundary",{type:"geojson",data:{type:"Feature",
+      geometry:{type:"LineString",coordinates:state.data.meta.boundary},properties:{}}});
+    map.addLayer({id:"city-boundary",type:"line",source:"city-boundary",
+      paint:{"line-color":"#7c3aed","line-width":2.4,"line-opacity":0.85,
+             "line-dasharray":[3,2]},
+      layout:{"line-cap":"round","line-join":"round"}});
+  }
   if (!map.getSource("tunnel-line")){
     map.addSource("tunnel-line",{type:"geojson",data:{type:"Feature",
       geometry:{type:"LineString",coordinates:TUNNEL_LINE},properties:{}}});
@@ -441,6 +468,7 @@ function setBaseStyle(name){
   map.once("style.load", addMapLayers);
 }
 
+map.on("zoom", () => document.body.classList.toggle("zoomed-out", map.getZoom() < 12.6));
 map.on("load", async () => {
   addMapLayers();
   const res = await fetch("data.json");
@@ -458,8 +486,9 @@ map.on("load", async () => {
   const total  = Object.values(g).reduce((a,v)=>a+v.routed+v.fallback,0);
   $("aboutText").textContent =
     `${state.data.trips.length.toLocaleString()} tram, bus and S-Bahn trips through the ` +
-    `city-centre model area on ${state.data.meta.date_label}. ${state.data.meta.note}` +
+    `the whole city of Leipzig, border to border, on ${state.data.meta.date_label}. ${state.data.meta.note}` +
     (total ? ` ${routed} of ${total} stop-to-stop sections follow real track/road geometry.` : "");
+  addMapLayers();
   drawHistogram();
   $("loading").remove();
   requestAnimationFrame(tick);
@@ -596,7 +625,7 @@ function renderVehicles(ts, dt){
     if (r.type===2 && !state.showTrain) continue;
     const pos = positionAt(trip, state.t);
     if (!pos) continue;
-    if (pos.lon<12.335||pos.lon>12.425||pos.lat<51.318||pos.lat>51.362) continue;
+    if (pos.lon<12.23||pos.lon>12.55||pos.lat<51.23||pos.lat>51.455) continue;
     if (r.type===0) nTram++; else if (r.type===2) nTrain++; else nBus++;
     seen.add(trip.id);
     vehicles.push({type:r.type, seg:pos.seg, dist:pos.dist,

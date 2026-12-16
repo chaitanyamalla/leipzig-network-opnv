@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Route stop pairs along OSM geometry and merge into public/data.json.
 
-Trams: A* on the OSM tram-track graph (data/osm_tram.json from Overpass).
-S-Bahn: A* on the OSM rail graph (data/osm_rail.json), if present.
+Trams: A* on the OSM tram-track graph (data/osm_tram_city.json from Overpass).
+S-Bahn: A* on the OSM rail graph (data/osm_rail_city.json), if present.
 Buses: OSRM driving routes, cached in data/bus_segments_cache.json
        (1 request/sec, public demo server fair use).
 
@@ -14,7 +14,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MARGIN = (12.32, 51.31, 12.44, 51.37)
+MARGIN = (12.2366, 51.2381, 12.5425, 51.4482)
 
 def hav(a, b):
     R = 6371000.0
@@ -168,8 +168,8 @@ def main():
                 pairs[(typ, a, b)] = pairs.get((typ, a, b), 0) + 1
     print("pairs to route:", len(pairs))
 
-    tram = Graph(ROOT/"data/osm_tram.json")
-    rail_path = ROOT/"data/osm_rail.json"
+    tram = Graph(ROOT/"data/osm_tram_city.json")
+    rail_path = ROOT/"data/osm_rail_city.json"
     rail = Graph(rail_path) if rail_path.exists() and rail_path.stat().st_size > 1000 else None
 
     cache_path = ROOT/"data/bus_segments_cache.json"

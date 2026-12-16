@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FEED = ROOT / "data" / "rv_free_latest.zip"
 SERVICE_DATE = date(2026, 12, 16)
-BBOX = (12.30, 51.30, 12.46, 51.38)
+BBOX = (12.2366, 51.2381, 12.5425, 51.4482)  # Leipzig city boundary (OSM relation 62649)
 
 def rows(z, name):
     return csv.DictReader(io.TextIOWrapper(z.open(name), encoding="utf-8-sig", newline=""))
