@@ -982,7 +982,7 @@ function setBaseStyle(name){
 map.on("zoom", () => document.body.classList.toggle("zoomed-out", map.getZoom() < 12.6));
 map.on("load", async () => {
   addMapLayers();
-  const res = await fetch("data.json");
+  const res = await fetch("data.json", {cache:"no-cache"});   // revalidate: new routes show up at once
   state.data = await res.json();
   if (state.data.stopIndex){           // expand interned stops
     const idx = state.data.stopIndex;
