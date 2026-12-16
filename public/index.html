@@ -245,7 +245,7 @@ const TUNNEL_LINE = [[12.38043,51.34569],[12.3765,51.3432],[12.37465,51.34063],
 
 const map = new maplibregl.Map({
   container:"map",
-  pixelRatio: Math.min(window.devicePixelRatio || 1, 1.6),
+  pixelRatio: Math.min(window.devicePixelRatio || 1, 1.35),
   style:STYLES.colour,
   ...CAMERAS.centre,
   attributionControl:{compact:true}, fadeDuration:0,
@@ -346,6 +346,10 @@ const vehicleLayer = {
       put(part, p.lon, p.lat, b);
     };
     for (const veh of state.vehicles){
+      // v2-style smoothness: recompute exact position every rendered frame
+      const live = positionAt(veh.trip, state.t);
+      if (live){ veh.seg = live.seg; veh.dist = live.dist;
+                 veh.lateral = live.lateral; veh.tunnel = live.tunnel; }
       if (veh.type === 0){
         for (const off of [-10.1, 0, 10.1]){
           putArc("tramBody", veh, off); putArc("tramWin", veh, off); putArc("tramRoof", veh, off);
@@ -754,7 +758,7 @@ function renderVehicles(ts, dt){
     if (r.type===0) nTram++; else if (r.type===2) nTrain++; else nBus++;
     const inView = pos.lon>view.w && pos.lon<view.e && pos.lat>view.s && pos.lat<view.n;
     if (!inView) continue;
-    vehicles.push({id:trip.id, type:r.type, seg:pos.seg, dist:pos.dist,
+    vehicles.push({id:trip.id, trip, type:r.type, seg:pos.seg, dist:pos.dist,
                    lateral:pos.lateral, tunnel:pos.tunnel});
     badges.push({type:"Feature",
       geometry:{type:"Point",coordinates:[pos.lon,pos.lat]},
