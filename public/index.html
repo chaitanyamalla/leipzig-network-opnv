@@ -270,15 +270,20 @@ map.addControl(new maplibregl.NavigationControl({visualizePitch:true}), "bottom-
 /* ---------- 3D vehicle models (Three.js instanced boxes) ---------- */
 // Stylised low-poly models, dimensions in metres, forward = +X, up = +Z.
 // Clean low-poly models: each car is ONE solid with rounded ends, painted bands
-// (skirt, body, window band, roof) and a chamfered roof edge. Metres, forward = +X, up = +Z.
-const C = {yellow:[1,0.82,0], glass:[0.12,0.16,0.21], skirt:[0.17,0.19,0.22], roof:[0.80,0.82,0.84],
-           white:[0.95,0.96,0.965], green:[0,0.56,0.21], sbRoof:[0.66,0.69,0.71], grey:[0.25,0.27,0.3]};
-function outline(L, W, rF, rB, n = 7){
+// (skirt, body, window band, roof), individual windows with pillars, doors and a
+// chamfered roof edge. Metres, forward = +X, left = +Y, up = +Z.
+const C = {yellow:[1,0.80,0], glass:[0.10,0.14,0.19], skirt:[0.17,0.19,0.22], roof:[0.80,0.82,0.84],
+           white:[0.96,0.97,0.975], green:[0,0.56,0.21], sbRoof:[0.62,0.66,0.69], grey:[0.25,0.27,0.3],
+           door:[0.30,0.33,0.37], mask:[0.09,0.1,0.12], display:[0.95,0.62,0.1]};
+function outline(L, W, rF, rB, breaks = [], n = 7){
   const hx = L/2, hy = W/2, pts = [];
   rF = Math.min(rF, hy - 0.01); rB = Math.min(rB, hy - 0.01);
+  const xs = breaks.filter(x => x > -hx + rB + 0.02 && x < hx - rF - 0.02);
   const arc = (cx, cy, r, a0, a1) => { for (let k = 0; k <= n; k++){ const a = a0 + (a1 - a0)*k/n; pts.push([cx + r*Math.cos(a), cy + r*Math.sin(a)]); } };
   arc(hx - rF, -hy + rF, rF, -Math.PI/2, 0); arc(hx - rF, hy - rF, rF, 0, Math.PI/2);
+  for (const x of [...xs].sort((u, v) => v - u)) pts.push([x, hy]);          // left side, front -> back
   arc(-hx + rB, hy - rB, rB, Math.PI/2, Math.PI); arc(-hx + rB, -hy + rB, rB, Math.PI, 1.5*Math.PI);
+  for (const x of [...xs].sort((u, v) => u - v)) pts.push([x, -hy]);         // right side, back -> front
   return pts;
 }
 function insetOutline(pts, d){
@@ -289,18 +294,22 @@ function insetOutline(pts, d){
     return [p[0] - nx/l*d, p[1] - ny/l*d];
   });
 }
-// bands: [z0, z1, colour, inset0, inset1, noseColour?] ; nose = faces within noseDepth of the front
-function buildCar({L, W, rF, rB, bands, top, noseDepth = 0}){
-  const base = outline(L, W, rF, rB), pos = [], col = [], glass = [];
-  const tri = (P, cc, isGlass) => { for (const q of P){ pos.push(q[0], q[1], q[2]); col.push(...cc); glass.push(isGlass ? 1 : 0); } };
-  for (const [z0, z1, cc, i0, i1, nose] of bands){
+// bands: [z0, z1, colour, inset0, inset1, noseColour?, rearColour?]
+// paint(x, y, zMid) may override the colour of side faces (windows, pillars, doors)
+function buildCar({L, W, rF, rB, bands, top, noseDepth = 0, rearDepth = 0, breaks = [], paint = null}){
+  const base = outline(L, W, rF, rB, breaks), pos = [], col = [], glass = [];
+  const tri = (P, cc) => { const g = cc === C.glass; for (const q of P){ pos.push(q[0], q[1], q[2]); col.push(...cc); glass.push(g ? 1 : 0); } };
+  for (const [z0, z1, cc, i0, i1, nose, rear] of bands){
     const A = insetOutline(base, i0), B = insetOutline(base, i1);
     for (let k = 0; k < base.length; k++){
       const j = (k + 1) % base.length;
-      const front = nose && base[k][0] > L/2 - noseDepth && base[j][0] > L/2 - noseDepth;
-      const cc2 = front ? nose : cc, g = cc2 === C.glass;
-      tri([[A[k][0], A[k][1], z0], [A[j][0], A[j][1], z0], [B[j][0], B[j][1], z1]], cc2, g);
-      tri([[A[k][0], A[k][1], z0], [B[j][0], B[j][1], z1], [B[k][0], B[k][1], z1]], cc2, g);
+      const xa = base[k][0], xb = base[j][0], xm = (xa + xb)/2, ym = (base[k][1] + base[j][1])/2;
+      let c2 = cc;
+      if (nose && xa > L/2 - noseDepth && xb > L/2 - noseDepth) c2 = nose;
+      else if (rear && xa < -L/2 + rearDepth && xb < -L/2 + rearDepth) c2 = rear;
+      else if (paint && Math.abs(ym) > W/2 - 0.05) c2 = paint(xm, ym, (z0 + z1)/2) || cc;
+      tri([[A[k][0], A[k][1], z0], [A[j][0], A[j][1], z0], [B[j][0], B[j][1], z1]], c2);
+      tri([[A[k][0], A[k][1], z0], [B[j][0], B[j][1], z1], [B[k][0], B[k][1], z1]], c2);
     }
   }
   const last = bands[bands.length - 1], T = insetOutline(base, last[4]), zt = last[1];
@@ -308,7 +317,7 @@ function buildCar({L, W, rF, rB, bands, top, noseDepth = 0}){
   for (let [i, j, k] of faces){
     const cz = (T[j][0]-T[i][0])*(T[k][1]-T[i][1]) - (T[j][1]-T[i][1])*(T[k][0]-T[i][0]);
     if (cz < 0) [j, k] = [k, j];                       // counter-clockwise from above = normal up
-    tri([[T[i][0], T[i][1], zt], [T[j][0], T[j][1], zt], [T[k][0], T[k][1], zt]], top, false);
+    tri([[T[i][0], T[i][1], zt], [T[j][0], T[j][1], zt], [T[k][0], T[k][1], zt]], top);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
@@ -317,17 +326,61 @@ function buildCar({L, W, rF, rB, bands, top, noseDepth = 0}){
   g.userData.glass = glass;
   return g;
 }
-const TRAM_BANDS = [[0.28,0.5,C.skirt,0.06,0.06],[0.5,1.05,C.yellow,0,0,C.glass],[1.05,2.45,C.glass,0,0],
-                    [2.45,2.95,C.yellow,0,0],[2.95,3.2,C.yellow,0,0.28]];
-const BUS_BANDS  = [[0.25,0.5,C.skirt,0.05,0.05],[0.5,0.95,C.yellow,0,0,C.glass],[0.95,2.3,C.glass,0,0],
-                    [2.3,2.7,C.yellow,0,0],[2.7,2.95,C.yellow,0,0.22]];
-const SB_BANDS   = [[0.3,0.62,C.skirt,0.06,0.06],[0.62,1.05,C.green,0,0],[1.05,1.6,C.white,0,0,C.glass],
-                    [1.6,2.65,C.glass,0,0],[2.65,3.3,C.white,0,0],[3.3,3.75,C.white,0,0.38]];
+// Window layout: panes of ~`win` m with `pillar` gaps filling [from, to], skipping doors.
+function windowSpans(from, to, doors, win = 1.4, pillar = 0.22){
+  const free = []; let x = from;
+  for (const [a, b] of [...doors].sort((u, v) => u[0] - v[0])){
+    if (a - pillar > x) free.push([x, a - pillar]); x = Math.max(x, b + pillar);
+  }
+  if (to > x) free.push([x, to]);
+  const out = [];
+  for (const [a, b] of free){
+    const n = Math.max(1, Math.round((b - a + pillar)/(win + pillar))), w = (b - a - (n - 1)*pillar)/n;
+    for (let k = 0; k < n; k++) out.push([a + k*(w + pillar), a + k*(w + pillar) + w]);
+  }
+  return out;
+}
+// doors: [x0, x1, side] side = -1 right (kerb), +1 left, 0 both
+function sidePainter({winsL, winsR, doors, body, doorCol, winZ, doorZ}){
+  return (x, y, z) => {
+    for (const [a, b, side] of doors)
+      if (x > a && x < b && (side === 0 || Math.sign(y) === side) && z > doorZ[0] && z < doorZ[1])
+        return z > winZ[0] ? C.glass : doorCol;
+    if (z > winZ[0] && z < winZ[1]) return (y > 0 ? winsL : winsR).some(([a, b]) => x > a && x < b) ? C.glass : body;
+    return null;
+  };
+}
+function vehicle({L, W, rF, rB, bands, top, noseDepth, rearDepth, doors, winFrom, winTo, win, body, doorCol, winZ, doorZ}){
+  // each side gets its own window layout (bus doors are on the kerb side only)
+  const onSide = sgn => doors.filter(d => d[2] === 0 || d[2] === sgn).map(d => [d[0], d[1]]);
+  const winsL = windowSpans(winFrom, winTo, onSide(1), win), winsR = windowSpans(winFrom, winTo, onSide(-1), win);
+  const breaks = [...winsL.flat(), ...winsR.flat(), ...doors.flatMap(d => [d[0], d[1]])];
+  return buildCar({L, W, rF, rB, bands, top, noseDepth, rearDepth, breaks,
+                   paint: sidePainter({winsL, winsR, doors, body, doorCol, winZ, doorZ})});
+}
+// LVB tram: yellow, large windows, double doors on both sides
+const TRAM_BANDS = [[0.28,0.5,C.skirt,0.06,0.06],[0.5,1.0,C.yellow,0,0],[1.0,2.35,C.yellow,0,0,C.glass],
+                    [2.35,2.5,C.yellow,0,0,C.mask],[2.5,2.95,C.yellow,0,0],[2.95,3.2,C.yellow,0,0.28]];
+const tramCar = (front) => vehicle({L:9.4, W:2.3, rF:front ? 1.0 : 0.25, rB:0.25, bands:TRAM_BANDS, top:C.roof,
+  noseDepth:front ? 0.75 : 0, doors: front ? [[1.0,2.3,0],[-3.3,-2.0,0]] : [[-0.65,0.65,0]],
+  winFrom:-4.45, winTo: front ? 3.75 : 4.45, win:1.45, body:C.yellow, doorCol:C.door, winZ:[1.0,2.35], doorZ:[0.5,2.35]});
+// LVB bus: kerb-side doors, big windscreen with destination display, rear window
+const BUS_BANDS  = [[0.25,0.48,C.skirt,0.05,0.05],[0.48,0.95,C.yellow,0,0,C.glass],[0.95,2.3,C.yellow,0,0,C.glass,C.glass],
+                    [2.3,2.62,C.yellow,0,0,C.display],[2.62,2.9,C.yellow,0,0.22]];
+const busBody = () => vehicle({L:12, W:2.55, rF:0.45, rB:0.4, bands:BUS_BANDS, top:C.roof, noseDepth:0.4, rearDepth:0.3,
+  doors:[[4.25,5.4,-1],[-0.55,0.75,-1],[-4.6,-3.4,-1]], winFrom:-5.4, winTo:5.45, win:1.25,
+  body:C.yellow, doorCol:C.door, winZ:[0.95,2.3], doorZ:[0.48,2.3]});
+// S-Bahn Mitteldeutschland (MDV): white body, green lower band and doors, dark front mask
+const SB_BANDS   = [[0.3,0.62,C.skirt,0.06,0.06],[0.62,1.05,C.green,0,0,C.green],[1.05,1.6,C.white,0,0,C.mask],
+                    [1.6,2.6,C.white,0,0,C.glass],[2.6,3.3,C.white,0,0,C.mask],[3.3,3.75,C.white,0,0.38]];
+const sbCar = () => vehicle({L:24.6, W:2.85, rF:1.5, rB:0.3, bands:SB_BANDS, top:C.sbRoof, noseDepth:1.7,
+  doors:[[6.4,7.7,0],[-8.4,-7.1,0]], winFrom:-11.9, winTo:10.4, win:1.7,
+  body:C.white, doorCol:C.green, winZ:[1.6,2.6], doorZ:[0.62,2.6]});
 const MODELS = {   // geo builders + instance capacity
-  tramEnd: {cap:520, geo:() => buildCar({L:9.4, W:2.3, rF:1.0, rB:0.25, bands:TRAM_BANDS, top:C.roof, noseDepth:0.7})},
-  tramMid: {cap:300, geo:() => buildCar({L:9.4, W:2.3, rF:0.25, rB:0.25, bands:TRAM_BANDS, top:C.roof})},
-  bus:     {cap:520, geo:() => buildCar({L:12, W:2.55, rF:0.5, rB:0.4, bands:BUS_BANDS, top:C.roof, noseDepth:0.45})},
-  sbEnd:   {cap:120, geo:() => buildCar({L:24.6, W:2.85, rF:1.5, rB:0.3, bands:SB_BANDS, top:C.sbRoof, noseDepth:1.6})},
+  tramEnd: {cap:520, geo:() => tramCar(true)},
+  tramMid: {cap:300, geo:() => tramCar(false)},
+  bus:     {cap:520, geo:busBody},
+  sbEnd:   {cap:120, geo:sbCar},
   joint:   {cap:900, geo:() => buildCar({L:0.9, W:2.0, rF:0.2, rB:0.2, bands:[[0.4,2.9,C.grey,0,0],[2.9,3.0,C.grey,0,0.1]], top:C.grey})},
   pant:    {cap:300, geo:() => { const g = new THREE.BoxGeometry(2.2, 0.12, 0.12); g.translate(0, 0, 3.55); return g; }, color:0x333a42},
   headlight:{cap:700, geo:() => { const g = new THREE.BoxGeometry(0.15, 1.6, 0.3); g.translate(0, 0, 0.85); return g; }, color:0xffe9a8, emissive:0xffca55},
