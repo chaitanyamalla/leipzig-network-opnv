@@ -308,6 +308,16 @@ const vehicleLayer = {
     this.map = map;
   },
   render(gl, matrix){
+    const now = performance.now();
+    const dtR = this.lastNow ? Math.min(0.25, (now - this.lastNow)/1000) : 0;
+    this.lastNow = now;
+    // Relative-to-centre rendering (like v2): instance positions are small
+    // numbers in metres around the current map centre, and that origin is folded
+    // into the camera matrix in double precision. Absolute mercator coordinates
+    // in the GPU's 32-bit floats snap to ~1.5 m steps at Leipzig, which made
+    // vehicles stand still for several frames and then hop.
+    const o = maplibregl.MercatorCoordinate.fromLngLat(this.map.getCenter(), 0);
+    const m0 = o.meterInMercatorCoordinateUnits();
     const counts = {};
     for (const name in this.pools) counts[name] = 0;
     // exaggerate a little when zoomed out so models stay readable
@@ -322,11 +332,12 @@ const vehicleLayer = {
       const sinLat = Math.sin(lat * Math.PI/180);
       const my = 0.5 - 0.25 * Math.log((1+sinLat)/(1-sinLat)) / Math.PI;
       const meter = 1 / (2*Math.PI*6378137*Math.cos(lat*Math.PI/180));
-      const s = meter * zoomScale;
+      const k = meter / m0;                  // ~1: local metre scale vs. the origin's
+      const s = k * zoomScale;
       e.set(0, 0, rad - Math.PI/2);
       q.setFromEuler(e);
-      v.set(mx, my, (altM + 0.35) * meter);
-      if (scaleXYZ) sc.set(s*scaleXYZ[0]/zoomScale, s*scaleXYZ[1]/zoomScale, s*scaleXYZ[2]/zoomScale);
+      v.set((mx - o.x) / m0, (my - o.y) / m0, (altM + 0.35) * k);
+      if (scaleXYZ) sc.set(k*scaleXYZ[0], k*scaleXYZ[1], k*scaleXYZ[2]);
       else sc.set(s, s, s);
       m4.compose(v, q, sc);
       pool.setMatrixAt(counts[part]++, m4);
@@ -335,6 +346,13 @@ const vehicleLayer = {
     // polyline, so articulated segments follow curves instead of swinging
     // on a straight line through buildings. Offsets scale with the model.
     if (!this.smooth) this.smooth = new Map();
+    // Heading easing per second, not per frame (same feel at 60 and 120 Hz);
+    // forget old headings after a scrub so vehicles don't spin into place.
+    const alpha = dtR > 0 ? 1 - Math.pow(0.8, dtR * 60) : 1;
+    if (this.lastT !== undefined && Math.abs(state.t - this.lastT) > Math.max(5, state.speed * 0.3))
+      this.smooth.clear();
+    if (this.smooth.size > 6000) this.smooth.clear();
+    this.lastT = state.t;
     const putArc = (part, veh, offsetM) => {
       const p = pointAtDist(veh.seg, veh.dist + offsetM*zoomScale, veh.lateral);
       const key = veh.id + ":" + offsetM;
@@ -342,7 +360,7 @@ const vehicleLayer = {
       if (b === undefined) b = p.bearing;
       else {
         let d = ((p.bearing - b + 540) % 360) - 180;
-        b = (b + d * 0.08 + 360) % 360;
+        b = (b + d * alpha + 360) % 360;
       }
       this.smooth.set(key, b);
       put(part, p.lon, p.lat, b);
@@ -378,7 +396,9 @@ const vehicleLayer = {
       pool.count = counts[name];
       pool.instanceMatrix.needsUpdate = true;
     }
-    this.camera.projectionMatrix = new THREE.Matrix4().fromArray(matrix);
+    this.camera.projectionMatrix = new THREE.Matrix4().fromArray(matrix)
+      .multiply(new THREE.Matrix4().makeTranslation(o.x, o.y, 0))
+      .multiply(new THREE.Matrix4().makeScale(m0, m0, m0));
     this.renderer.resetState();
     this.renderer.render(this.scene, this.camera);
     // Badges are drawn in the same frame as the models, so they move together.
@@ -852,6 +872,7 @@ function colorOf(trip){
   return "#38618c";
 }
 
+let followFrom = 0;
 let lastTs = null, lastFollow = 0, lastRiver = 0, lastVehRender = 0;
 function tick(ts){
   if (lastTs === null) lastTs = ts;
@@ -863,6 +884,12 @@ function tick(ts){
   }
   $("clock").textContent = fmt(state.t);
   if (ts - lastVehRender > 33){ lastVehRender = ts; renderVehicles(ts, dt); }
+  // Follow cam: keep the vehicle centred every frame (after the initial fly-in),
+  // but let the user pinch/rotate without fighting them.
+  if (state.follow && state.selected && ts > followFrom && !map.isMoving()){
+    const pos = positionNow(state.selected);
+    if (pos) map.jumpTo({center:[pos.lon, pos.lat]});
+  }
   // while paused, the map only repaints on camera moves; repaint after scrubs too
   if (!state.playing && state.data && state.t !== lastPaintT) repaint();
   if (state.opts.rivers && map.getLayer("river-flow") && ts - lastRiver > 140){
@@ -895,10 +922,6 @@ function renderVehicles(ts, dt){
     if (!inView) continue;
     vehicles.push({id:trip.id, trip, type:r.type, seg:pos.seg, dist:pos.dist,
                    lateral:pos.lateral, tunnel:pos.tunnel});
-    if (state.follow && state.selected?.id === trip.id && ts-lastFollow > 600){
-      lastFollow = ts;
-      map.easeTo({center:[pos.lon,pos.lat], duration:650});
-    }
     if (state.selected?.id === trip.id) updateCard(trip, pos);
   }
   state.vehicles = vehicles;
@@ -1039,6 +1062,7 @@ $("followBtn").onclick = () => {
   if (state.follow && state.selected){
     const pos = positionNow(state.selected);
     if (pos) map.flyTo({center:[pos.lon,pos.lat], zoom:16.2, pitch:60, duration:1200});
+    followFrom = performance.now() + 1250;
   }
 };
 map.on("click", e => {
