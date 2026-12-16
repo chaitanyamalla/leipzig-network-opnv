@@ -63,6 +63,7 @@
   #layers label{display:flex;align-items:center;gap:8px;margin:7px 0;cursor:pointer;color:#3d4f63}
   #layers select{width:100%;margin:2px 0 8px}
   #rain{position:absolute;inset:0;pointer-events:none;display:none;z-index:3}
+  #badges{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
   body.night .panel{background:rgba(16,22,34,.92);color:#e8eef7;border-color:rgba(255,255,255,.14)}
   body.night #head .sub,body.night .mode span,body.night #date,body.night .ticks{color:#9fb0c3}
   body.night .mode,body.night button.ctl,body.night select{background:#1d2939;color:#e8eef7;border-color:#35465c}
@@ -95,6 +96,7 @@
 </head>
 <body>
 <div id="map"></div>
+<canvas id="badges"></canvas>
 <canvas id="rain"></canvas>
 <div id="loading">Loading Leipzig…</div>
 
@@ -345,11 +347,13 @@ const vehicleLayer = {
       this.smooth.set(key, b);
       put(part, p.lon, p.lat, b);
     };
+    const badgeItems = [];
     for (const veh of state.vehicles){
       // v2-style smoothness: recompute exact position every rendered frame
-      const live = positionAt(veh.trip, state.t);
+      const live = positionNow(veh.trip);
       if (live){ veh.seg = live.seg; veh.dist = live.dist;
-                 veh.lateral = live.lateral; veh.tunnel = live.tunnel; }
+                 veh.lateral = live.lateral; veh.tunnel = live.tunnel;
+                 badgeItems.push({veh, lon:live.lon, lat:live.lat}); }
       if (veh.type === 0){
         for (const off of [-10.1, 0, 10.1]){
           putArc("tramBody", veh, off); putArc("tramWin", veh, off); putArc("tramRoof", veh, off);
@@ -377,9 +381,104 @@ const vehicleLayer = {
     this.camera.projectionMatrix = new THREE.Matrix4().fromArray(matrix);
     this.renderer.resetState();
     this.renderer.render(this.scene, this.camera);
+    // Badges are drawn in the same frame as the models, so they move together.
+    drawBadges(badgeItems);
+    lastPaintT = state.t;
     if (state.playing) this.map.triggerRepaint();
   },
 };
+
+/* ---------- line badges + zoomed-out dots (2D overlay, redrawn every frame) ---------- */
+const BADGE_MINZOOM = 12.6;
+let badgeHits = [], lastPaintT = null;
+function repaint(){ map.triggerRepaint(); }
+function pillPath(ctx, x, y, w, h){
+  const r = h/2;
+  ctx.beginPath();
+  ctx.moveTo(x+r, y); ctx.lineTo(x+w-r, y);
+  ctx.arc(x+w-r, y+r, r, -Math.PI/2, Math.PI/2);
+  ctx.lineTo(x+r, y+h);
+  ctx.arc(x+r, y+r, r, Math.PI/2, Math.PI*1.5);
+  ctx.closePath();
+}
+function drawBadges(items){
+  const c = $("badges");
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const W = c.clientWidth, H = c.clientHeight;
+  if (c.width !== Math.round(W*dpr) || c.height !== Math.round(H*dpr)){
+    c.width = Math.round(W*dpr); c.height = Math.round(H*dpr);
+  }
+  const ctx = c.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  badgeHits = [];
+  const zoom = map.getZoom(), close = zoom >= BADGE_MINZOOM;
+  const small = W < 700;
+  const selId = state.selected?.id;
+  // project, cull, and draw far-to-near so nearer badges sit on top; selected last
+  const pts = [];
+  for (const it of items){
+    const p = map.project([it.lon, it.lat]);
+    if (p.x < -40 || p.x > W+40 || p.y < -40 || p.y > H+40) continue;
+    pts.push({it, x:p.x, y:p.y, sel: it.veh.id === selId});
+  }
+  pts.sort((a, b) => (a.sel - b.sel) || (a.y - b.y));
+  // zoomed out: one coloured dot per vehicle
+  if (!close){
+    const r = Math.max(2.2, Math.min(4, 2.2 + (zoom - 10) * 0.6));
+    for (const p of pts){
+      const v = p.it.veh;
+      if (v.tunnel) continue;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.sel ? r + 2 : r, 0, Math.PI*2);
+      ctx.fillStyle = p.sel ? "#111111" : colorOf(v.trip);
+      ctx.fill();
+      ctx.lineWidth = 1; ctx.strokeStyle = "#ffffff"; ctx.stroke();
+      badgeHits.push({id:v.id, x:p.x, y:p.y, r:12});
+    }
+  }
+  // line-number pills (always shown for S-Bahn inside the City Tunnel)
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  const font = `700 ${small ? 10 : 11}px Inter, system-ui, -apple-system, "Segoe UI", sans-serif`;
+  for (const p of pts){
+    const v = p.it.veh;
+    if (!close && !v.tunnel) continue;
+    const name = routeOf(v.trip).name;
+    ctx.font = font;
+    const h = small ? 16 : 18;
+    const w = Math.max(h, ctx.measureText(name).width + (small ? 10 : 12));
+    const bx = p.x - w/2, by = p.y - 20 - h/2;
+    pillPath(ctx, bx, by, w, h);
+    ctx.fillStyle = p.sel ? "#111111" : v.tunnel ? "rgba(0,122,51,0.82)" : colorOf(v.trip);
+    ctx.fill();
+    ctx.lineWidth = 1.6; ctx.strokeStyle = "#ffffff";
+    ctx.setLineDash(v.tunnel ? [3, 2] : []);
+    ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(name, p.x, by + h/2 + 0.5);
+    if (v.tunnel){
+      ctx.font = `700 9px Inter, system-ui, sans-serif`;
+      const tw = ctx.measureText("in City Tunnel").width + 10;
+      pillPath(ctx, p.x - tw/2, by + h + 2, tw, 13);
+      ctx.fillStyle = "rgba(20,30,45,0.8)"; ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText("in City Tunnel", p.x, by + h + 8.5);
+    }
+    badgeHits.push({id:v.id, x:p.x, y:by + h/2, w:w + 8, h:h + 10});
+  }
+}
+function badgeAt(pt){
+  let best = null, bd = Infinity;
+  for (const h of badgeHits){
+    const inside = h.r !== undefined
+      ? Math.hypot(pt.x - h.x, pt.y - h.y) <= h.r
+      : Math.abs(pt.x - h.x) <= h.w/2 && Math.abs(pt.y - h.y) <= h.h/2;
+    if (!inside) continue;
+    const d = Math.hypot(pt.x - h.x, pt.y - h.y);
+    if (d < bd){ bd = d; best = h; }
+  }
+  return best;
+}
 
 function networkGeoJSON(){
   const feats = [], seenSeg = new Set(), stopMode = new Map();
@@ -498,34 +597,6 @@ function addMapLayers(){
              "circle-color":["match",["get","mode"],"tram","#c8102e","sbahn","#007a33","#38618c"],
              "circle-stroke-color":"#fff","circle-stroke-width":1.2}});
   }
-  if (!map.getSource("vehicle-labels")){
-    map.addSource("vehicle-labels",{type:"geojson",data:{type:"FeatureCollection",features:[]}});
-    const badgePaint = {
-      "circle-radius":["+",6,["*",2.7,["get","len"]]],
-      "circle-color":["case",["==",["get","sel"],1],"#111111",["get","color"]],
-      "circle-stroke-color":"#ffffff","circle-stroke-width":1.6,
-      "circle-translate":[0,-20]};
-    const textLayout = {
-      "text-field":["get","name"],"text-size":11,
-      "text-font":["Noto Sans Bold"],
-      "text-offset":[0,-1.82],"text-allow-overlap":true,"text-ignore-placement":true};
-    map.addLayer({id:"vehicle-badge",type:"circle",source:"vehicle-labels",
-      minzoom:12.6, paint:badgePaint});
-    map.addLayer({id:"vehicle-badge-text",type:"symbol",source:"vehicle-labels",
-      minzoom:12.6, layout:textLayout,
-      paint:{"text-color":"#ffffff"}});
-    map.addLayer({id:"vehicle-badge-tunnel",type:"circle",source:"vehicle-labels",
-      filter:["==",["get","tunnel"],1], paint:badgePaint});
-    map.addLayer({id:"vehicle-badge-tunnel-text",type:"symbol",source:"vehicle-labels",
-      filter:["==",["get","tunnel"],1], layout:textLayout,
-      paint:{"text-color":"#ffffff"}});
-    map.addLayer({id:"vehicle-tunnel-tag",type:"symbol",source:"vehicle-labels",
-      filter:["==",["get","tunnel"],1],
-      layout:{"text-field":"in City Tunnel","text-size":9,
-        "text-font":["Noto Sans Bold"],
-        "text-offset":[0,-0.55],"text-allow-overlap":true,"text-ignore-placement":true},
-      paint:{"text-color":"#ffffff","text-halo-color":"rgba(20,30,45,0.85)","text-halo-width":2}});
-  }
   if (!map.getLayer("vehicles-3d")) map.addLayer(vehicleLayer);
   updateLandmarks();
 }
@@ -563,11 +634,15 @@ map.on("load", async () => {
   const routed = Object.values(g).reduce((a,v)=>a+v.routed,0);
   const total  = Object.values(g).reduce((a,v)=>a+v.routed+v.fallback,0);
   $("aboutText").textContent =
-    `${state.data.trips.length.toLocaleString()} tram, bus and S-Bahn trips through the ` +
+    `${state.data.trips.length.toLocaleString()} tram, bus and S-Bahn trips through ` +
     `the whole city of Leipzig, border to border, on ${state.data.meta.date_label}. ${state.data.meta.note}` +
-    (total ? ` ${routed} of ${total} stop-to-stop sections follow real track/road geometry.` : "");
+    (total ? ` ${routed} of ${total} stop-to-stop sections follow real track/road geometry.` : "") +
+    ` Between midnight and about 01:45 the replay shows the late-evening trips that run past midnight.`;
   for (const t of state.data.trips) tripById.set(t.id, t);
-  buildStopIndex();
+  buildStopIndex();          // departures boards use the published times...
+  let retimed = 0;
+  for (const t of state.data.trips) retimed += retimeTrip(t);   // ...motion uses smoothed ones
+  console.log(`[replay] smoothed ${retimed} same-minute stop runs`);
   addMapLayers();
   drawHistogram();
   $("loading").remove();
@@ -601,10 +676,16 @@ const segCache = new Map();
 function segmentFor(cur, nxt){
   const key = `${cur[2].toFixed(5)},${cur[3].toFixed(5)}>${nxt[2].toFixed(5)},${nxt[3].toFixed(5)}`;
   if (TUNNEL_STOPS.has(cur[4]) && TUNNEL_STOPS.has(nxt[4]) && !segCache.has(key)){
-    const order = ["Leipzig Hbf (tief)","Leipzig Markt","Leipzig Wilhelm-Leuschner-Platz","Leipzig Bayerischer Bahnhof"];
-    const i = order.indexOf(cur[4]), j = order.indexOf(nxt[4]);
-    const pts = TUNNEL_LINE.slice(Math.min(i,j), Math.max(i,j)+2);
-    const use = i < j ? pts : [...pts].reverse();
+    // Follow the tunnel alignment between the vertices nearest each station,
+    // starting and ending exactly at the stations (no jump when leaving the tunnel).
+    const near = q => { let bi = 0, bd = Infinity;
+      TUNNEL_LINE.forEach((v, k) => { const d = distM(q, v); if (d < bd){ bd = d; bi = k; } });
+      return bi; };
+    const A = [cur[2],cur[3]], B = [nxt[2],nxt[3]];
+    const i = near(A), j = near(B);
+    let mid = TUNNEL_LINE.slice(Math.min(i,j), Math.max(i,j)+1);
+    if (i > j) mid = [...mid].reverse();
+    const use = [A, ...mid.slice(1, -1), B];
     const cum=[0]; for (let k=1;k<use.length;k++) cum.push(cum[k-1]+distM(use[k-1],use[k]));
     segCache.set(key,{pts:use,cum,total:cum[cum.length-1]||1});
   }
@@ -613,7 +694,12 @@ function segmentFor(cur, nxt){
     const revKey = `${nxt[2].toFixed(5)},${nxt[3].toFixed(5)}>${cur[2].toFixed(5)},${cur[3].toFixed(5)}`;
     const fwd = state.data.segments?.[key];
     const rev = !fwd && state.data.segments?.[revKey];
-    const pts = fwd || (rev ? [...rev].reverse() : [[cur[2],cur[3]],[nxt[2],nxt[3]]]);
+    let pts = fwd || (rev ? [...rev].reverse() : [[cur[2],cur[3]],[nxt[2],nxt[3]]]);
+    // Some routed sections start/end up to ~100 m from the stop (road snapping);
+    // join them to the stop so consecutive sections meet and vehicles never jump.
+    const A = [cur[2],cur[3]], B = [nxt[2],nxt[3]];
+    if (distM(A, pts[0]) > 3) pts = [A, ...pts];
+    if (distM(B, pts[pts.length-1]) > 3) pts = [...pts, B];
     const cum = [0];
     for (let i=1;i<pts.length;i++) cum.push(cum[i-1] + distM(pts[i-1], pts[i]));
     seg = {pts, cum, total: cum[cum.length-1] || 1};
@@ -643,6 +729,51 @@ function pointAtDist(seg, d, lateralM=0){
           lat:p[1] + Math.cos(rad)*lateralM/110540, bearing};
 }
 
+// GTFS times are whole minutes, so consecutive stops often share a minute
+// (arrival at the next stop == departure from this one). Interpolating over a
+// 0 s hop makes the vehicle jump the whole section. For each run of same-minute
+// stops, take the surrounding window (previous stop's departure → next stop
+// with a real gap's arrival) and spread the travel time across it by distance,
+// keeping any dwell. Published times are kept in s[5], s[6] for display.
+function retimeTrip(trip){
+  const st = trip.stops, n = st.length;
+  let any = false;
+  for (let k = 0; k < n-1; k++) if (st[k+1][0] - st[k][1] <= 0){ any = true; break; }
+  if (!any) return 0;
+  const D = [0];
+  for (let k = 1; k < n; k++) D.push(D[k-1] + segmentFor(st[k-1], st[k]).total);
+  for (const s of st) if (s.length < 7) s.push(s[0], s[1]);
+  let runs = 0, i = 0;
+  while (i < n-1){
+    if (st[i+1][0] - st[i][1] > 0){ i++; continue; }
+    let j = i + 1;
+    while (j < n-1 && st[j+1][0] - st[j][1] <= 0) j++;
+    const a = Math.max(0, i-1), b = Math.min(n-1, j+1);
+    let dwell = 0;
+    for (let k = a+1; k < b; k++) dwell += st[k][1] - st[k][0];
+    const travel = st[b][0] - st[a][1] - dwell, span = D[b] - D[a];
+    if (travel > 0 && span > 0){
+      let acc = 0;
+      for (let k = a+1; k < b; k++){
+        const dw = st[k][1] - st[k][0];
+        st[k][0] = st[a][1] + travel * (D[k] - D[a]) / span + acc;
+        st[k][1] = st[k][0] + dw;
+        acc += dw;
+      }
+      runs++;
+    }
+    i = Math.max(b, i + 1);
+  }
+  return runs;
+}
+
+// Trips that run past midnight have GTFS times above 24:00. The replay clock
+// wraps at 24:00, so in the early hours look those trips up at t + 24 h.
+function positionNow(trip){
+  return positionAt(trip, state.t) ||
+    (trip.stops[trip.stops.length-1][0] > 86400 ? positionAt(trip, state.t + 86400) : null);
+}
+
 // Position + heading of a trip at time t, or null. Stops: [arr,dep,lon,lat,name]
 function positionAt(trip, t){
   const st = trip.stops;
@@ -663,7 +794,7 @@ function positionAt(trip, t){
     const dist = nxt ? 0 : seg.total;
     const p = pointAtDist(seg, dist, lateral);
     return {...p, seg, dist, lateral, tunnel, atStop:cur[4],
-            next:nxt?.[4], nextArr:nxt?.[0]};
+            next:nxt?.[4], nextArr:nxt?.[5] ?? nxt?.[0]};
   }
   const seg = segmentFor(cur, nxt);
   const span = nxt[0]-cur[1];
@@ -671,7 +802,7 @@ function positionAt(trip, t){
   const dist = x * seg.total;
   const p = pointAtDist(seg, dist, lateral);
   return {...p, seg, dist, lateral, tunnel, atStop:null,
-          next:nxt[4], nextArr:nxt[0]};
+          next:nxt[4], nextArr:nxt[5] ?? nxt[0]};
 }
 
 const stopIndex = new Map();
@@ -684,9 +815,11 @@ function buildStopIndex(){
       if (!e){ e = {name:s[4], lon:s[2], lat:s[3], lines:new Map(), deps:[]};
                stopIndex.set(s[4], e); }
       e.lines.set(r.type + ":" + r.name, {type:r.type, name:r.name, color:colorOf(trip)});
-      if (s[1] > trip.stops[0][1] || s === trip.stops[0])
-        e.deps.push({t:s[1], line:r.name, type:r.type, headsign:trip.headsign,
-                     color:colorOf(trip)});
+      if (s === trip.stops[trip.stops.length-1]) continue;   // terminus: arrivals only
+      const dep = {t:s[1], line:r.name, type:r.type, headsign:trip.headsign,
+                   color:colorOf(trip)};
+      e.deps.push(dep);
+      if (s[1] >= 86400) e.deps.push({...dep, t:s[1] - 86400});   // after the 24:00 wrap
     }
   }
   for (const e of stopIndex.values()) e.deps.sort((a,b)=>a.t-b.t);
@@ -730,6 +863,8 @@ function tick(ts){
   }
   $("clock").textContent = fmt(state.t);
   if (ts - lastVehRender > 33){ lastVehRender = ts; renderVehicles(ts, dt); }
+  // while paused, the map only repaints on camera moves; repaint after scrubs too
+  if (!state.playing && state.data && state.t !== lastPaintT) repaint();
   if (state.opts.rivers && map.getLayer("river-flow") && ts - lastRiver > 140){
     lastRiver = ts;
     const phase = (ts/140|0) % 4;
@@ -745,14 +880,14 @@ function renderVehicles(ts, dt){
   const b = map.getBounds();
   const padX = (b.getEast()-b.getWest())*0.25, padY = (b.getNorth()-b.getSouth())*0.25;
   const view = {w:b.getWest()-padX, e:b.getEast()+padX, s:b.getSouth()-padY, n:b.getNorth()+padY};
-  const vehicles = [], badges = [];
+  const vehicles = [];
   let nTram=0, nBus=0, nTrain=0;
   for (const trip of state.data.trips){
     const r = routeOf(trip);
     if (r.type===0 && !state.showTram) continue;
     if (r.type===3 && !state.showBus) continue;
     if (r.type===2 && !state.showTrain) continue;
-    const pos = positionAt(trip, state.t);
+    const pos = positionNow(trip);
     if (!pos) continue;
     if (pos.lon<12.23||pos.lon>12.55||pos.lat<51.23||pos.lat>51.455) continue;
     if (r.type===0) nTram++; else if (r.type===2) nTrain++; else nBus++;
@@ -760,11 +895,6 @@ function renderVehicles(ts, dt){
     if (!inView) continue;
     vehicles.push({id:trip.id, trip, type:r.type, seg:pos.seg, dist:pos.dist,
                    lateral:pos.lateral, tunnel:pos.tunnel});
-    badges.push({type:"Feature",
-      geometry:{type:"Point",coordinates:[pos.lon,pos.lat]},
-      properties:{id:trip.id, name:r.name, len:r.name.length,
-        color:colorOf(trip), tunnel:pos.tunnel?1:0,
-        sel:state.selected?.id===trip.id?1:0}});
     if (state.follow && state.selected?.id === trip.id && ts-lastFollow > 600){
       lastFollow = ts;
       map.easeTo({center:[pos.lon,pos.lat], duration:650});
@@ -772,8 +902,6 @@ function renderVehicles(ts, dt){
     if (state.selected?.id === trip.id) updateCard(trip, pos);
   }
   state.vehicles = vehicles;
-  map.getSource("vehicle-labels")?.setData(
-    {type:"FeatureCollection",features:badges});
   $("countTram").textContent = nTram;
   $("countBus").textContent = nBus;
   $("countTrain").textContent = nTrain;
@@ -800,8 +928,9 @@ function select(trip){
   for (const id of ["route-casing","route-line","route-stops"])
     if (map.getLayer(id)) map.moveLayer(id);
   $("card").style.display = "block";
-  const pos = positionAt(trip, state.t);
+  const pos = positionNow(trip);
   if (pos) updateCard(trip, pos);
+  repaint();
 }
 function updateCard(trip, pos){
   const r = routeOf(trip);
@@ -816,6 +945,7 @@ function deselect(){
   state.selected = null; state.follow = false; selectedStop = null;
   $("card").style.display = "none";
   map.getSource("route-line")?.setData({type:"FeatureCollection",features:[]});
+  repaint();
 }
 
 function drawHistogram(){
@@ -823,7 +953,7 @@ function drawHistogram(){
   const bins = new Array(96).fill(0);
   for (const trip of state.data.trips){
     const a = trip.stops[0][1], b = trip.stops[trip.stops.length-1][0];
-    for (let i=Math.max(0,Math.floor(a/900)); i<=Math.min(95,Math.floor(b/900)); i++) bins[i]++;
+    for (let i=Math.max(0,Math.floor(a/900)); i<=Math.floor(b/900); i++) bins[i % 96]++;
   }
   const c = $("hist"), ctx = c.getContext("2d");
   const max = Math.max(...bins), w = c.width/96;
@@ -899,23 +1029,22 @@ function drawRain(){
   }
   ctx.stroke();
 }
-$("modeTram").onclick = () => { state.showTram=!state.showTram; $("modeTram").classList.toggle("off",!state.showTram); };
-$("modeBus").onclick  = () => { state.showBus=!state.showBus;  $("modeBus").classList.toggle("off",!state.showBus); };
-$("modeTrain").onclick= () => { state.showTrain=!state.showTrain;$("modeTrain").classList.toggle("off",!state.showTrain); };
+$("modeTram").onclick = () => { state.showTram=!state.showTram; $("modeTram").classList.toggle("off",!state.showTram); lastVehRender = 0; repaint(); };
+$("modeBus").onclick  = () => { state.showBus=!state.showBus;  $("modeBus").classList.toggle("off",!state.showBus); lastVehRender = 0; repaint(); };
+$("modeTrain").onclick= () => { state.showTrain=!state.showTrain;$("modeTrain").classList.toggle("off",!state.showTrain); lastVehRender = 0; repaint(); };
 $("cardClose").onclick = deselect;
 $("followBtn").onclick = () => {
   state.follow = !state.follow;
   $("followBtn").textContent = state.follow ? "Stop following" : "Follow vehicle";
   if (state.follow && state.selected){
-    const pos = positionAt(state.selected, state.t);
+    const pos = positionNow(state.selected);
     if (pos) map.flyTo({center:[pos.lon,pos.lat], zoom:16.2, pitch:60, duration:1200});
   }
 };
 map.on("click", e => {
-  const hit = map.queryRenderedFeatures(e.point,
-    {layers:["vehicle-badge","vehicle-badge-tunnel"].filter(id=>map.getLayer(id))});
-  if (hit.length){
-    const trip = tripById.get(hit[0].properties.id);
+  const hit = badgeAt(e.point);
+  if (hit){
+    const trip = tripById.get(hit.id);
     if (trip){ select(trip); return; }
   }
   // nearest stop within 38 px wins (reliable on touch + pitched map)
