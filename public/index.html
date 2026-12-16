@@ -34,9 +34,9 @@
   #hist{width:100%;height:34px;display:block;margin-top:8px}
   #slider{width:100%;accent-color:#1a56db;margin:2px 0 0}
   .ticks{display:flex;justify-content:space-between;color:#8494a7;font-size:11px;font-variant-numeric:tabular-nums}
-  #card{right:16px;bottom:168px;width:300px;display:none}
-  #card h2{margin:0 0 4px;font-size:18px}#card p{margin:3px 0;color:#52657a;font-size:14px}
-  #card .close{position:absolute;top:8px;right:10px;border:0;background:none;font-size:18px;cursor:pointer;color:#66788c}
+  #card{right:16px;bottom:168px;width:280px;display:none;font-size:13px}
+  #card h2{margin:0 0 4px;font-size:16px}#card p{margin:3px 0;color:#52657a;font-size:13px;line-height:1.45}
+  #card .close,#layers .close,#about .close{position:absolute;top:6px;right:10px;border:0;background:none;font-size:20px;cursor:pointer;color:#66788c;padding:4px 8px}
   #about{left:16px;top:190px;width:min(380px,calc(100% - 32px));display:none;font-size:14px;line-height:1.45}
   #about h2{margin:0 0 8px;font-size:17px}#about p{margin:7px 0;color:#3d4f63}
   #loading{position:absolute;inset:0;display:grid;place-items:center;background:#eef1ee;z-index:5;font-size:18px}
@@ -78,7 +78,7 @@
     #modes{top:auto;bottom:168px;right:8px;flex-direction:row;padding:5px;gap:5px;border-radius:12px}
     .mode{min-width:0;padding:4px 8px}.mode b{font-size:12px}.mode>span{display:none}
     #about,#layers{top:148px;left:10px;width:calc(100% - 20px)}
-    #card{bottom:218px;max-height:46vh;overflow:auto;width:calc(100% - 16px);right:8px;left:8px;padding:10px 12px}
+    #card{bottom:218px;max-height:38vh;overflow:auto;width:auto;right:8px;left:8px;padding:9px 11px}
     #controls{bottom:8px;width:calc(100% - 16px);padding:8px 10px 6px;border-radius:12px}
     #row{gap:6px}
     #controls button.ctl{padding:5px 8px;font-size:13px;border-radius:8px}
@@ -127,6 +127,7 @@
 </header>
 
 <section class="panel" id="layers">
+  <button class="close" id="layersClose" aria-label="Close">×</button>
   <h2>Map &amp; effects</h2>
   <label><input type="checkbox" id="opt3d" checked> 3D buildings</label>
   <label><input type="checkbox" id="optStops" checked> Stops &amp; tram lines</label>
@@ -141,6 +142,7 @@
 </div>
 
 <section class="panel" id="about">
+  <button class="close" id="aboutClose" aria-label="Close">×</button>
   <h2>About the replay</h2>
   <p id="aboutText">Loading data…</p>
   <p><b>How to read it:</b> yellow LVB trams and buses and white S-Bahn
@@ -330,9 +332,18 @@ const vehicleLayer = {
     // Place a part at an arc-length offset along the vehicle's routed
     // polyline, so articulated segments follow curves instead of swinging
     // on a straight line through buildings. Offsets scale with the model.
+    if (!this.smooth) this.smooth = new Map();
     const putArc = (part, veh, offsetM) => {
       const p = pointAtDist(veh.seg, veh.dist + offsetM*zoomScale, veh.lateral);
-      put(part, p.lon, p.lat, p.bearing);
+      const key = veh.id + ":" + offsetM;
+      let b = this.smooth.get(key);
+      if (b === undefined) b = p.bearing;
+      else {
+        let d = ((p.bearing - b + 540) % 360) - 180;
+        b = (b + d * 0.35 + 360) % 360;
+      }
+      this.smooth.set(key, b);
+      put(part, p.lon, p.lat, b);
     };
     for (const veh of state.vehicles){
       if (veh.type === 0){
@@ -461,10 +472,15 @@ function addMapLayers(){
   }
   if (state.data && state.opts.stops && !map.getSource("network")){
     map.addSource("network",{type:"geojson",data:networkGeoJSON()});
+    map.addLayer({id:"tram-lines-casing",type:"line",source:"network",
+      filter:["==",["get","kind"],"tramline"], minzoom:11,
+      paint:{"line-color":"#ffffff","line-width":["interpolate",["linear"],["zoom"],11,2.4,14,4.6,16,6.5],
+             "line-opacity":0.9},
+      layout:{"line-cap":"round","line-join":"round"}}, labelLayer);
     map.addLayer({id:"tram-lines",type:"line",source:"network",
       filter:["==",["get","kind"],"tramline"], minzoom:11,
-      paint:{"line-color":"#c8102e","line-width":["interpolate",["linear"],["zoom"],11,1,14,2.2,16,3],
-             "line-opacity":0.55},
+      paint:{"line-color":"#c8102e","line-width":["interpolate",["linear"],["zoom"],11,1.4,14,2.8,16,4],
+             "line-opacity":0.95},
       layout:{"line-cap":"round","line-join":"round"}}, labelLayer);
     map.addLayer({id:"stops-hit",type:"circle",source:"network",
       filter:["==",["get","kind"],"stop"], minzoom:12.8,
@@ -651,7 +667,7 @@ function showStop(name){
     .sort((a,b)=>a.type-b.type || a.name.localeCompare(b.name,undefined,{numeric:true}))
     .map(l=>`<span class="linechip" style="background:${l.color}">${l.name}</span>`).join(" ");
   $("cardBody").innerHTML = lines;
-  const next = e.deps.filter(d=>d.t >= state.t).slice(0,6);
+  const next = e.deps.filter(d=>d.t >= state.t).slice(0,5);
   $("cardNext").innerHTML = next.length
     ? "<b>Next departures</b> (scheduled)<br>" + next.map(d=>
         `${fmt(d.t).slice(0,5)} · ${modeName(d.type)} ${d.line} → ${d.headsign}`).join("<br>")
@@ -706,7 +722,7 @@ function renderVehicles(ts, dt){
     if (r.type===0) nTram++; else if (r.type===2) nTrain++; else nBus++;
     seen.add(trip.id);
     const inView = pos.lon>view.w && pos.lon<view.e && pos.lat>view.s && pos.lat<view.n;
-    if (inView) vehicles.push({type:r.type, seg:pos.seg, dist:pos.dist,
+    if (inView) vehicles.push({id:trip.id, type:r.type, seg:pos.seg, dist:pos.dist,
                    lateral:pos.lateral, tunnel:pos.tunnel});
     let m = state.markers.get(trip.id);
     if (!m){
@@ -807,6 +823,14 @@ $("aboutBtn").onclick = () => {
   const a=$("about"); a.style.display = a.style.display==="block" ? "none" : "block";
   $("layers").style.display = "none";
 };
+$("layersClose").onclick = () => $("layers").style.display = "none";
+$("aboutClose").onclick = () => $("about").style.display = "none";
+document.addEventListener("click", e => {
+  if (!$("layers").contains(e.target) && e.target.id !== "layersBtn")
+    $("layers").style.display = "none";
+  if (!$("about").contains(e.target) && e.target.id !== "aboutBtn")
+    $("about").style.display = "none";
+});
 $("layersBtn").onclick = () => {
   const a=$("layers"); a.style.display = a.style.display==="block" ? "none" : "block";
   $("about").style.display = "none";
@@ -818,7 +842,7 @@ $("opt3d").onchange = e => {
 };
 $("optStops").onchange = e => {
   state.opts.stops = e.target.checked;
-  for (const id of ["tram-lines","stops","stops-hit"])
+  for (const id of ["tram-lines","tram-lines-casing","stops","stops-hit"])
     if (map.getLayer(id)) map.setLayoutProperty(id,"visibility",e.target.checked?"visible":"none");
   if (e.target.checked) addMapLayers();
 };
@@ -874,6 +898,7 @@ map.on("click", e => {
     const d = Math.hypot(p.x-e.point.x, p.y-e.point.y);
     if (d<bd){ bd=d; best=s; }
   }
+  if (selectedStop || state.selected){ deselect(); return; }
   if (best && map.getZoom()>=12.8 && state.opts.stops) showStop(best.name);
   else deselect();
 });
