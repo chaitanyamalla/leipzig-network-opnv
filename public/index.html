@@ -119,7 +119,7 @@
       <option value="dark">Dark</option>
     </select>
   </label>
-  <label><input type="checkbox" id="opt3d" checked> 3D buildings</label>
+  <label><input type="checkbox" id="opt3d" checked> 3D buildings (LoD2)</label>
   <label><input type="checkbox" id="optLandmarks" checked> Landmarks</label>
   <label><input type="checkbox" id="optWater" checked> Colourful water</label>
   <label><input type="checkbox" id="optRivers" checked> Animated rivers</label>
@@ -384,6 +384,181 @@ const vehicleLayer = {
   },
 };
 
+// ---- LoD2 buildings (Stadt Leipzig, dl-de/by-2-0) -------------------------
+// Meshopt-encoded 2 km tiles in public/lod2/, loaded lazily for the view.
+const lod2 = {tiles:new Map(), loading:new Set(), decoder:null, index:null};
+function utm33ToLonLat(e, n){
+  const a=6378137, f=1/298.257222101, k0=0.9996, lon0=15*Math.PI/180;
+  const e2=f*(2-f), ep2=e2/(1-e2);
+  const x=(e-500000)/k0, m=n/k0;
+  const mu=m/(a*(1-e2/4-3*e2*e2/64-5*e2*e2*e2/256));
+  const e1=(1-Math.sqrt(1-e2))/(1+Math.sqrt(1-e2));
+  const fp=mu+(3*e1/2-27*e1**3/32)*Math.sin(2*mu)+(21*e1*e1/16-55*e1**4/32)*Math.sin(4*mu)
+          +(151*e1**3/96)*Math.sin(6*mu);
+  const sf=Math.sin(fp), cf=Math.cos(fp), tf=Math.tan(fp);
+  const nu=a/Math.sqrt(1-e2*sf*sf), rho=a*(1-e2)/Math.pow(1-e2*sf*sf,1.5);
+  const t2=tf*tf, c=ep2*cf*cf, d=x/nu;
+  const lat=fp-(nu*tf/rho)*(d*d/2-(5+3*t2+10*c-4*c*c-9*ep2)*d**4/24
+            +(61+90*t2+298*c+45*t2*t2-252*ep2-3*c*c)*d**6/720);
+  const lon=lon0+(d-(1+2*t2+c)*d**3/6+(5-2*c+28*t2-8*c*c+8*ep2+24*t2*t2)*d**5/120)/cf;
+  return [lon*180/Math.PI, lat*180/Math.PI];
+}
+function lonLatToUtm33(lon, lat){
+  const a=6378137, f=1/298.257222101, k0=0.9996;
+  const e2=f*(2-f), ep2=e2/(1-e2);
+  const phi=lat*Math.PI/180, lam=(lon-15)*Math.PI/180;
+  const sf=Math.sin(phi), cf=Math.cos(phi), tf=Math.tan(phi);
+  const nu=a/Math.sqrt(1-e2*sf*sf);
+  const m=a*((1-e2/4-3*e2*e2/64-5*e2**3/256)*phi
+        -(3*e2/8+3*e2*e2/32+45*e2**3/1024)*Math.sin(2*phi)
+        +(15*e2*e2/256+45*e2**3/1024)*Math.sin(4*phi)
+        -(35*e2**3/3072)*Math.sin(6*phi));
+  const t2=tf*tf, c=ep2*cf*cf, A=lam*cf;
+  const e=500000+k0*nu*(A+(1-t2+c)*A**3/6+(5-18*t2+t2*t2+72*c-58*ep2)*A**5/120);
+  const n=k0*(m+nu*tf*(A*A/2+(5-t2+9*c+4*c*c)*A**4/24
+        +(61-58*t2+t2*t2+600*c-330*ep2)*A**6/720));
+  return [e, n];
+}
+const LOD2_PALETTE = [
+  [168,96,72],[150,84,66],[176,110,80],[140,90,74],[158,102,78],
+  [226,214,192],[216,200,172],[232,222,202],[208,192,168],[222,206,184],
+].map(c => c.map(v => v/255));
+const lod2Layer = {
+  id:"lod2-buildings", type:"custom", renderingMode:"3d",
+  onAdd(map, gl){
+    this.map = map;
+    this.renderer = new THREE.WebGLRenderer({canvas:map.getCanvas(), context:gl, antialias:true});
+    this.renderer.autoClear = false;
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.Camera();
+    this.material = new THREE.ShaderMaterial({
+      uniforms:{uNight:{value:0}},
+      vertexShader:`
+        attribute float aColor;
+        varying vec3 vPos; varying float vColor;
+        void main(){
+          vColor = aColor;
+          vPos = position;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader:`
+        precision highp float;
+        varying vec3 vPos; varying float vColor;
+        uniform float uNight;
+        vec3 palette(float i){
+          ${LOD2_PALETTE.map((c,i)=>`if (i < ${i}.5) return vec3(${c.map(v=>v.toFixed(3)).join(",")});`).join("\n          ")}
+          return vec3(0.85,0.8,0.72);
+        }
+        void main(){
+          vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
+          if (n.z < 0.0) n = -n;
+          float diff = 0.62 + 0.38 * max(0.0, dot(n, normalize(vec3(-0.45,0.55,0.72))));
+          vec3 col = palette(vColor) * diff;
+          col = mix(col, col * vec3(0.32,0.38,0.55), uNight);
+          gl_FragColor = vec4(col, 1.0);
+        }`,
+      extensions:{derivatives:true},
+    });
+    map.on("moveend", () => updateLod2Tiles());
+    updateLod2Tiles();
+  },
+  render(gl, matrix){
+    this.material.uniforms.uNight.value = state.opts.night ? 1 : 0;
+    this.camera.projectionMatrix = new THREE.Matrix4().fromArray(matrix);
+    this.renderer.resetState();
+    this.renderer.render(this.scene, this.camera);
+  },
+};
+async function lod2Decoder(){
+  if (!lod2.decoder){
+    const mod = await import("https://unpkg.com/meshoptimizer@1.3.0/meshopt_decoder.mjs");
+    lod2.decoder = mod.MeshoptDecoder;
+    await lod2.decoder.ready;
+  }
+  return lod2.decoder;
+}
+async function loadLod2Tile(tx, ty){
+  const key = tx + "_" + ty;
+  if (lod2.tiles.has(key) || lod2.loading.has(key)) return;
+  lod2.loading.add(key);
+  try {
+    const [dec, res] = await Promise.all([
+      lod2Decoder(), fetch(`lod2/${key}.b64`)]);
+    if (!res.ok) return;
+    const b64 = await res.text();
+    const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    const dv = new DataView(bin.buffer);
+    const nv = dv.getUint32(4, true), ni = dv.getUint32(8, true);
+    const originE = dv.getFloat64(12, true), originN = dv.getFloat64(20, true);
+    const encVLen = dv.getUint32(32, true), encILen = dv.getUint32(36, true);
+    const verts = new Uint8Array(nv * 8);
+    dec.decodeVertexBuffer(verts, nv, 8, bin.subarray(40, 40 + encVLen));
+    const idxBytes = new Uint8Array(ni * 4);
+    dec.decodeIndexBuffer(idxBytes, ni, 4, bin.subarray(40 + encVLen, 40 + encVLen + encILen));
+    const idx = new Uint32Array(idxBytes.buffer);
+    // tile centre in mercator for a stable local frame
+    const [clon, clat] = utm33ToLonLat(originE + 1000, originN + 1000);
+    const centre = maplibregl.MercatorCoordinate.fromLngLat([clon, clat], 0);
+    const mScale = centre.meterInMercatorCoordinateUnits();
+    const pos = new Float32Array(nv * 3), col = new Float32Array(nv);
+    const vdv = new DataView(verts.buffer);
+    for (let i = 0; i < nv; i++){
+      const e = originE + vdv.getInt16(i*8, true) / 10;
+      const n = originN + vdv.getInt16(i*8 + 2, true) / 10;
+      const z = 90 + vdv.getInt16(i*8 + 4, true) / 10;
+      const [lon, lat] = utm33ToLonLat(e, n);
+      const mc = maplibregl.MercatorCoordinate.fromLngLat([lon, lat], z - 110);
+      pos[i*3]   = (mc.x - centre.x) / mScale;
+      pos[i*3+1] = (mc.y - centre.y) / mScale;
+      pos[i*3+2] = (mc.z - centre.z) / mScale;
+      col[i] = verts[i*8 + 6];
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute("aColor", new THREE.BufferAttribute(col, 1));
+    geo.setIndex(new THREE.BufferAttribute(idx, 1));
+    const mesh = new THREE.Mesh(geo, lod2Layer.material);
+    mesh.matrixAutoUpdate = false; mesh.frustumCulled = false;
+    mesh.matrix.makeTranslation(centre.x, centre.y, centre.z)
+      .multiply(new THREE.Matrix4().makeScale(mScale, mScale, mScale));
+    lod2Layer.scene.add(mesh);
+    lod2.tiles.set(key, mesh);
+    map.triggerRepaint();
+  } catch (err) {
+    console.warn("LoD2 tile failed", key, err);
+  } finally {
+    lod2.loading.delete(key);
+  }
+}
+function updateLod2Tiles(){
+  if (!state.opts.buildings3d || map.getZoom() < 12.8) return;
+  const b = map.getBounds();
+  const corners = [[b.getWest(),b.getSouth()],[b.getEast(),b.getSouth()],
+                   [b.getWest(),b.getNorth()],[b.getEast(),b.getNorth()]]
+    .map(([lon,lat]) => lonLatToUtm33(lon, lat));
+  const minE = Math.min(...corners.map(c=>c[0])) - 1000;
+  const maxE = Math.max(...corners.map(c=>c[0])) + 1000;
+  const minN = Math.min(...corners.map(c=>c[1])) - 1000;
+  const maxN = Math.max(...corners.map(c=>c[1])) + 1000;
+  const wanted = new Set();
+  for (let tx = Math.floor(minE/2000); tx <= Math.floor(maxE/2000); tx++)
+    for (let ty = Math.floor(minN/2000); ty <= Math.floor(maxN/2000); ty++)
+      wanted.add(tx + "_" + ty);
+  for (const [key, mesh] of lod2.tiles){
+    if (!wanted.has(key)){
+      lod2Layer.scene.remove(mesh);
+      mesh.geometry.dispose();
+      lod2.tiles.delete(key);
+    }
+  }
+  let budget = 14;
+  for (const key of wanted){
+    if (budget-- <= 0) break;
+    const [tx, ty] = key.split("_").map(Number);
+    loadLod2Tile(tx, ty);
+  }
+}
+
 let landmarkMarkers = [];
 function addMapLayers(){
   if (!map.getStyle()) return;
@@ -407,7 +582,7 @@ function addMapLayers(){
              "line-opacity":0.9, "line-dasharray":[1.6,1.6]},
       layout:{"line-cap":"round"}}, labelLayer);
   }
-  if (hasVector && state.opts.buildings3d && !map.getLayer("3d-buildings")){
+  if (false && hasVector && state.opts.buildings3d && !map.getLayer("3d-buildings")){
     map.addLayer({
       id:"3d-buildings", type:"fill-extrusion", source:"openmaptiles",
       "source-layer":"building", minzoom:13,
@@ -448,6 +623,8 @@ function addMapLayers(){
       layout:{"line-cap":"round","line-join":"round"}});
     if (state.selected) select(state.selected);
   }
+  if (state.opts.buildings3d && !map.getLayer("lod2-buildings"))
+    map.addLayer(lod2Layer, labelLayer);
   if (!map.getLayer("vehicles-3d")) map.addLayer(vehicleLayer);
   updateLandmarks();
 }
@@ -726,8 +903,8 @@ $("layersBtn").onclick = () => {
 $("optStyle").onchange = e => setBaseStyle(e.target.value);
 $("opt3d").onchange = e => {
   state.opts.buildings3d = e.target.checked;
-  if (!e.target.checked && map.getLayer("3d-buildings")) map.removeLayer("3d-buildings");
-  else addMapLayers();
+  if (!e.target.checked && map.getLayer("lod2-buildings")) map.removeLayer("lod2-buildings");
+  else { addMapLayers(); updateLod2Tiles(); }
 };
 $("optLandmarks").onchange = e => { state.opts.landmarks = e.target.checked; updateLandmarks(); };
 $("optWater").onchange = e => {
