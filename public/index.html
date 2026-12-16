@@ -925,7 +925,7 @@ function badgeAt(pt){
 // joined through stations (stitched sections), each stop pair once, and a single line
 // where both directions really share one track.
 function networkGeoJSON(){
-  const feats = [], drawn = new Map(), stopMode = new Map();
+  const feats = [], drawn = new Map();
   const sameTrack = (p, q) => {           // p lies on q (within ~3 m) at 25/50/75 %
     const s = withCum(p), kx = 111320*Math.cos(p[0][1]*Math.PI/180), ky = 110540;
     return [0.25, 0.5, 0.75].every(f => {
@@ -941,11 +941,6 @@ function networkGeoJSON(){
   };
   for (const trip of state.data.trips){
     const r = routeOf(trip);
-    for (const s of trip.stops){
-      const mode = r.type===0 ? "tram" : r.type===2 ? "sbahn" : "bus";
-      if (!stopMode.has(s[4]) || mode==="tram")
-        stopMode.set(s[4],{lon:s[2],lat:s[3],name:s[4],mode});
-    }
     if (r.type === 3) continue;
     for (let i=0;i<trip.stops.length-1;i++){
       const a=trip.stops[i], b=trip.stops[i+1];
@@ -960,9 +955,10 @@ function networkGeoJSON(){
         geometry:{type:"LineString", coordinates:pts}});
     }
   }
-  for (const s of stopMode.values())
-    feats.push({type:"Feature",properties:{kind:"stop",name:s.name,mode:s.mode},
-      geometry:{type:"Point",coordinates:[s.lon,s.lat]}});
+  for (const e of stopIndex.values())          // every platform gets its own dot
+    feats.push({type:"Feature", properties:{kind:"stop", key:e.key, name:e.name,
+      mode: e.type === 0 ? "tram" : e.type === 2 ? "sbahn" : "bus"},
+      geometry:{type:"Point", coordinates:[e.lon, e.lat]}});
   return {type:"FeatureCollection",features:feats};
 }
 let landmarkMarkers = [];
@@ -1056,6 +1052,12 @@ function addMapLayers(){
       filter:["==",["get","kind"],"tramline"], minzoom:11,
       paint:{"line-color":"#e0707f","line-width":["interpolate",["linear"],["zoom"],11,0.4,14,0.7,17,1.1]},
       layout:{"line-cap":"round","line-join":"round"}}, labelLayer);
+    if (map.getStyle().glyphs)
+      map.addLayer({id:"stop-names",type:"symbol",source:"network",
+        filter:["all",["==",["get","kind"],"stop"],["!=",["get","mode"],"bus"]], minzoom:16.3,
+        layout:{"text-field":["get","name"],"text-size":10,"text-font":["Noto Sans Regular"],
+                "text-offset":[0,0.9],"text-anchor":"top","text-optional":true},
+        paint:{"text-color":"#5a2a32","text-halo-color":"#ffffff","text-halo-width":1.4}}, labelLayer);
     map.addLayer({id:"stops-hit",type:"circle",source:"network",
       filter:["==",["get","kind"],"stop"], minzoom:12.8,
       paint:{"circle-radius":14,"circle-color":"#000","circle-opacity":0}});
@@ -1226,8 +1228,7 @@ function segmentFor(cur, nxt){
     // Older routes start/end with a leg out to the platform point beside the track;
     // vehicles stop on the track instead (no spike at every stop).
     const A = [cur[2],cur[3]], B = [nxt[2],nxt[3]];
-    if (pts.length > 3 && distM(A, pts[0]) < 0.5 && distM(pts[0], pts[1]) > 0.5) pts = pts.slice(1);
-    if (pts.length > 3 && distM(B, pts[pts.length-1]) < 0.5 && distM(pts[pts.length-1], pts[pts.length-2]) > 0.5) pts = pts.slice(0, -1);
+    pts = trimStopEnd(trimStopEnd(pts, A, true), B, false);
     pts = roundCorners(pts, 18);
     const cum = [0];
     for (let i=1;i<pts.length;i++) cum.push(cum[i-1] + distM(pts[i-1], pts[i]));
@@ -1235,6 +1236,26 @@ function segmentFor(cur, nxt){
     segCache.set(key, seg);
   }
   return seg;
+}
+// A section that ends exactly at the platform point: if that last leg juts sideways
+// off the track (a spike), drop it; if it just carries on along the track, keep it,
+// lined up with the track. (Never cut real track: on straight lines the platform
+// point is often the only vertex there.)
+function trimStopEnd(pts, P, atStart){
+  if (pts.length < 3) return pts;
+  const a = atStart ? [...pts].reverse() : pts, n = a.length;
+  const last = a[n-1], s1 = a[n-2], s2 = a[n-3];
+  if (distM(last, P) > 0.5 || distM(last, s1) < 0.5) return pts;
+  const kx = 111320*Math.cos(s1[1]*Math.PI/180), ky = 110540;
+  let ux = (s1[0]-s2[0])*kx, uy = (s1[1]-s2[1])*ky; const ul = Math.hypot(ux, uy);
+  if (ul < 0.5) return pts;
+  ux /= ul; uy /= ul;
+  const vx = (last[0]-s1[0])*kx, vy = (last[1]-s1[1])*ky;
+  const along = vx*ux + vy*uy, perp = Math.abs(vx*uy - vy*ux);
+  const out = perp > 2.5 && along < perp
+    ? a.slice(0, -1)                                                   // sideways spike to the platform
+    : [...a.slice(0, -1), [s1[0] + ux*Math.max(along, 0)/kx, s1[1] + uy*Math.max(along, 0)/ky]];   // along the track
+  return atStart ? out.reverse() : out;
 }
 // Replace sharp polyline corners with short curves (radius up to R metres), so
 // vehicles turn smoothly instead of snapping at every vertex.
@@ -1266,33 +1287,60 @@ function withCum(pts){
   for (let i = 1; i < pts.length; i++) cum.push(cum[i-1] + distM(pts[i-1], pts[i]));
   return {pts, cum, total: cum[cum.length-1] || 1};
 }
-// Section i of a trip, stitched to where section i-1 ended, so the path is continuous.
+// Where a trip halts at stop i: the end of the arriving section or the start of the
+// departing one, whichever lies closer to the platform; both sections meet there.
+function haltPoint(trip, i){
+  const st = trip.stops, P = [st[i][2], st[i][3]];
+  if (i === 0) return segmentFor(st[0], st[1]).pts[0];
+  const inEnd = segmentFor(st[i-1], st[i]).pts.at(-1);
+  if (i === st.length - 1) return inEnd;
+  const outStart = segmentFor(st[i], st[i+1]).pts[0];
+  if (distM(inEnd, P) <= distM(outStart, P) + 2) return inEnd;
+  // halt at the departing section's start only if it is on the arriving track, or
+  // straight ahead of where the arriving section stops short (no kink either way)
+  const inPts = segmentFor(st[i-1], st[i]).pts;
+  if (distToPath(outStart, inPts) < 6) return outStart;
+  const back = inPts.length > 1 ? inPts.at(-2) : [st[i-1][2], st[i-1][3]];
+  const kx = 111320*Math.cos(P[1]*Math.PI/180), ky = 110540;
+  const ax = (inEnd[0]-back[0])*kx, ay = (inEnd[1]-back[1])*ky, bx = (outStart[0]-inEnd[0])*kx, by = (outStart[1]-inEnd[1])*ky;
+  const cos = (ax*bx + ay*by)/((Math.hypot(ax, ay)*Math.hypot(bx, by)) || 1);
+  return cos > 0.92 ? outStart : inEnd;
+}
+function distToPath(J, pts){
+  const kx = 111320*Math.cos(J[1]*Math.PI/180), ky = 110540;
+  let best = Infinity;
+  for (let k = 0; k < pts.length - 1; k++){
+    const A = pts[k], B = pts[k+1], vx = (B[0]-A[0])*kx, vy = (B[1]-A[1])*ky, L2 = vx*vx + vy*vy;
+    const f = L2 ? Math.max(0, Math.min(1, (((J[0]-A[0])*kx)*vx + ((J[1]-A[1])*ky)*vy)/L2)) : 0;
+    best = Math.min(best, Math.hypot((J[0]-A[0])*kx - f*vx, (J[1]-A[1])*ky - f*vy));
+  }
+  return best;
+}
+// Make a path start at J: join at J's closest point within the first 250 m (dropping
+// anything behind it) so the path never runs back on itself.
+function startAt(pts, J){
+  if (distM(J, pts[0]) <= 0.5) return pts;
+  const cum = withCum(pts).cum, kx = 111320*Math.cos(J[1]*Math.PI/180), ky = 110540;
+  let best = {d:Infinity, k:0, q:pts[0]};
+  for (let k = 0; k < pts.length - 1 && cum[k] < 250; k++){
+    const A = pts[k], B = pts[k+1], vx = (B[0]-A[0])*kx, vy = (B[1]-A[1])*ky, L2 = vx*vx + vy*vy;
+    const f = L2 ? Math.max(0, Math.min(1, (((J[0]-A[0])*kx)*vx + ((J[1]-A[1])*ky)*vy)/L2)) : 0;
+    const q = [A[0] + (B[0]-A[0])*f, A[1] + (B[1]-A[1])*f], d = distM(J, q);
+    if (d < best.d) best = {d, k, q};
+  }
+  const out = best.d < 25 ? [J, best.q, ...pts.slice(best.k + 1)] : [J, ...pts];
+  return out.filter((p, n, a) => n === 0 || distM(p, a[n-1]) > 0.3);
+}
+// Section i of a trip, running from its halt point at stop i to the one at stop i+1.
 function tripSeg(trip, i){
   const cache = trip._segs || (trip._segs = []);
   if (cache[i]) return cache[i];
   const st = trip.stops, base = segmentFor(st[i], st[i+1]);
-  let seg = base;
-  if (i > 0){
-    const prevEnd = segmentFor(st[i-1], st[i]).pts.at(-1);
-    if (distM(prevEnd, base.pts[0]) > 0.5){
-      // join at prevEnd's closest point on this section (within its first 60 m),
-      // dropping any bit behind it, so the path never runs back on itself
-      let best = {d:Infinity, k:0, q:base.pts[0]};
-      const kx = 111320*Math.cos(prevEnd[1]*Math.PI/180), ky = 110540;
-      for (let k = 0; k < base.pts.length - 1 && base.cum[k] < 60; k++){
-        const A = base.pts[k], B = base.pts[k+1];
-        const vx = (B[0]-A[0])*kx, vy = (B[1]-A[1])*ky, L2 = vx*vx + vy*vy;
-        const f = L2 ? Math.max(0, Math.min(1, (((prevEnd[0]-A[0])*kx)*vx + ((prevEnd[1]-A[1])*ky)*vy)/L2)) : 0;
-        const q = [A[0] + (B[0]-A[0])*f, A[1] + (B[1]-A[1])*f], d = distM(prevEnd, q);
-        if (d < best.d) best = {d, k, q};
-      }
-      const rest = base.pts.slice(best.k + 1);
-      const pts = best.d < 25 ? [prevEnd, best.q, ...rest].filter((p, n, a) => n === 0 || distM(p, a[n-1]) > 0.3)
-                              : [prevEnd, ...base.pts];
-      seg = withCum(roundCorners(pts, 18));
-    }
-  }
-  return (cache[i] = seg);
+  const J0 = haltPoint(trip, i), J1 = haltPoint(trip, i + 1);
+  let pts = base.pts, changed = false;
+  if (distM(J0, pts[0]) > 0.5){ pts = startAt(pts, J0); changed = true; }
+  if (distM(J1, pts.at(-1)) > 0.5){ pts = startAt([...pts].reverse(), J1).reverse(); changed = true; }
+  return (cache[i] = changed ? withCum(roundCorners(pts, 18)) : base);
 }
 // A point at `off` metres from the vehicle centre along its trip, crossing stops;
 // beyond the trip's first/last stop it continues straight on.
@@ -1415,11 +1463,14 @@ function buildStopIndex(){
   for (const trip of state.data.trips){
     const r = routeOf(trip);
     for (const s of trip.stops){
-      let e = stopIndex.get(s[4]);
-      if (!e){ e = {name:s[4], lon:s[2], lat:s[3], lines:new Map(), deps:[]};
-               stopIndex.set(s[4], e); }
+      const key = `${s[2].toFixed(5)},${s[3].toFixed(5)}|${s[4]}`;     // one entry per platform
+      let e = stopIndex.get(key);
+      if (!e){ e = {key, name:s[4], lon:s[2], lat:s[3], lines:new Map(), deps:[], towards:new Map(), type:r.type};
+               stopIndex.set(key, e); }
+      if (r.type === 0 || (r.type === 2 && e.type === 3)) e.type = r.type;   // tram > S-Bahn > bus
       e.lines.set(r.type + ":" + r.name, {type:r.type, name:r.name, color:colorOf(trip)});
       if (s === trip.stops[trip.stops.length-1]) continue;   // terminus: arrivals only
+      e.towards.set(trip.headsign, (e.towards.get(trip.headsign) || 0) + 1);
       const dep = {t:s[1], line:r.name, type:r.type, headsign:trip.headsign,
                    color:colorOf(trip)};
       e.deps.push(dep);
@@ -1427,10 +1478,22 @@ function buildStopIndex(){
     }
   }
   for (const e of stopIndex.values()) e.deps.sort((a,b)=>a.t-b.t);
+  // Tram/S-Bahn platforms: draw the dot where vehicles actually halt on the track when
+  // the timetable's platform point lies off the track (some are 15-90 m away).
+  for (const trip of state.data.trips){
+    if (routeOf(trip).type === 3) continue;
+    trip.stops.forEach((s, i) => {
+      const e = stopIndex.get(`${s[2].toFixed(5)},${s[3].toFixed(5)}|${s[4]}`);
+      if (!e || e.snapped) return;
+      e.snapped = true;
+      const h = haltPoint(trip, i), d = distM(h, [s[2], s[3]]);
+      if (d > 8 && d < 250){ e.lon = h[0]; e.lat = h[1]; }
+    });
+  }
 }
 let selectedStop = null;
-function showStop(name){
-  const e = stopIndex.get(name);
+function showStop(key){
+  const e = stopIndex.get(key);
   if (!e) return;
   selectedStop = e; state.selected = null; state.follow = false;
   map.getSource("route-line")?.setData({type:"FeatureCollection",features:[]});
@@ -1441,7 +1504,10 @@ function showStop(name){
   const lines = [...e.lines.values()]
     .sort((a,b)=>a.type-b.type || a.name.localeCompare(b.name,undefined,{numeric:true}))
     .map(l=>`<span class="linechip" style="background:${l.color}">${l.name}</span>`).join(" ");
-  $("cardBody").innerHTML = lines;
+  // which direction this platform serves (most frequent destinations)
+  const dirs = [...e.towards.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(d => d[0]);
+  const esc = t => t.replace(/[&<>]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+  $("cardBody").innerHTML = lines + (dirs.length ? `<br><span style="font-size:12px">This platform → ${dirs.map(esc).join(" · ")}</span>` : "");
   const next = e.deps.filter(d=>d.t >= state.t).slice(0,5);
   $("cardNext").innerHTML = next.length
     ? "<b>Next departures</b> (scheduled)<br>" + next.map(d=>
@@ -1612,7 +1678,7 @@ $("opt3d").onchange = e => {
 };
 $("optStops").onchange = e => {
   state.opts.stops = e.target.checked;
-  for (const id of ["tram-lines","sbahn-lines","stops","stops-hit"])
+  for (const id of ["tram-lines","sbahn-lines","stops","stops-hit","stop-names"])
     if (map.getLayer(id)) map.setLayoutProperty(id,"visibility",e.target.checked?"visible":"none");
   if (e.target.checked) addMapLayers();
 };
@@ -1652,14 +1718,14 @@ map.on("click", e => {
     if (d<bd){ bd=d; best=s; }
   }
   if (selectedStop || state.selected){ deselect(); return; }
-  if (best && map.getZoom()>=12.8 && state.opts.stops) showStop(best.name);
+  if (best && map.getZoom()>=12.8 && state.opts.stops) showStop(best.key);
   else deselect();
 });
 for (const layerId of ["stops-hit","route-stops"]){
   map.on("click", layerId, e => {
     const f = e.features?.[0];
     if (!f) return;
-    if (f.properties.name) showStop(f.properties.name);
+    if (f.properties.key) showStop(f.properties.key);
     else {
       const [lon,lat] = f.geometry.coordinates;
       let best=null, bd=1e9;
@@ -1667,7 +1733,7 @@ for (const layerId of ["stops-hit","route-stops"]){
         const d = distM([lon,lat],[s.lon,s.lat]);
         if (d<bd){ bd=d; best=s; }
       }
-      if (best && bd<60) showStop(best.name);
+      if (best && bd<60) showStop(best.key);
     }
   });
   map.on("mouseenter", layerId, () => map.getCanvas().style.cursor = "pointer");
