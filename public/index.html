@@ -34,7 +34,10 @@
   #hist{width:100%;height:34px;display:block;margin-top:8px}
   #slider{width:100%;accent-color:#1a56db;margin:2px 0 0}
   .ticks{display:flex;justify-content:space-between;color:#8494a7;font-size:11px;font-variant-numeric:tabular-nums}
-  #card{right:16px;bottom:168px;width:280px;display:none;font-size:13px}
+  #card{left:0;top:0;width:260px;display:none;font-size:13px;padding:10px 12px;will-change:transform;z-index:2}
+  #card::after{content:"";position:absolute;left:var(--arrow-x,50%);bottom:-7px;width:12px;height:12px;margin-left:-6px;
+    background:inherit;border-right:1px solid rgba(20,30,45,.12);border-bottom:1px solid rgba(20,30,45,.12);transform:rotate(45deg)}
+  #card.below::after{bottom:auto;top:-7px;transform:rotate(225deg)}
   #card h2{margin:0 0 4px;font-size:16px}#card p{margin:3px 0;color:#52657a;font-size:13px;line-height:1.45}
   #card .close,#layers .close,#about .close{position:absolute;top:6px;right:10px;border:0;background:none;font-size:20px;cursor:pointer;color:#66788c;padding:4px 8px}
   #about{left:16px;top:190px;width:min(380px,calc(100% - 32px));display:none;font-size:14px;line-height:1.45}
@@ -79,7 +82,8 @@
     #modes{top:auto;bottom:168px;right:8px;flex-direction:row;padding:5px;gap:5px;border-radius:12px}
     .mode{min-width:0;padding:4px 8px}.mode b{font-size:12px}.mode>span{display:none}
     #about,#layers{top:148px;left:10px;width:calc(100% - 20px)}
-    #card{bottom:218px;max-height:38vh;overflow:auto;width:auto;right:8px;left:8px;padding:9px 11px}
+    #card{width:220px;max-height:38vh;padding:8px 10px}
+    #card h2{font-size:14px}#card p{font-size:12px}
     #controls{bottom:8px;width:calc(100% - 16px);padding:8px 10px 6px;border-radius:12px}
     #row{gap:6px}
     #controls button.ctl{padding:5px 8px;font-size:13px;border-radius:8px}
@@ -292,7 +296,7 @@ const vehicleLayer = {
       geo.translate(0, 0, p.z);
       const mat = new THREE.MeshLambertMaterial({color:p.color,
         transparent: p.opacity !== undefined, opacity: p.opacity ?? 1,
-        depthTest:false, depthWrite:false,
+        depthTest:true, depthWrite:true,
         emissive: p.emissive ?? 0x000000});
       const mesh = new THREE.InstancedMesh(geo, mat, p.cap);
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -321,7 +325,7 @@ const vehicleLayer = {
     const counts = {};
     for (const name in this.pools) counts[name] = 0;
     // exaggerate a little when zoomed out so models stay readable
-    const zoomScale = Math.min(1.9, Math.max(1.0, Math.pow(2, 15.6 - this.map.getZoom())));
+    const zoomScale = vehicleScale();
     const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(),
           e = new THREE.Euler(), v = new THREE.Vector3(), sc = new THREE.Vector3();
     const put = (part, lon, lat, bearingDeg, altM=0, scaleXYZ=null) => {
@@ -410,7 +414,30 @@ const vehicleLayer = {
 
 /* ---------- line badges + zoomed-out dots (2D overlay, redrawn every frame) ---------- */
 const BADGE_MINZOOM = 12.6;
-let badgeHits = [], lastPaintT = null;
+let badgeHits = [], modelHits = [], lastPaintT = null;
+// Models are true size once 3D buildings appear (z>=14); only exaggerated when zoomed far out.
+function vehicleScale(){ return Math.min(1.9, Math.max(1.0, Math.pow(2, 14 - map.getZoom()))); }
+const HALF_LEN = {0:15.5, 2:26.5, 3:6.2};   // metres, nose to centre
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+// Keep the info card attached to its vehicle/stop (like a map popup).
+function positionCard(){
+  const card = $("card");
+  if (card.style.display !== "block") return;
+  let ll = null;
+  if (state.selected){ const p = positionNow(state.selected); ll = p ? [p.lon, p.lat] : card._ll; }
+  else if (selectedStop) ll = [selectedStop.lon, selectedStop.lat];
+  if (!ll) return;
+  card._ll = ll;
+  const box = map.getContainer(), W = box.clientWidth, H = box.clientHeight;
+  const p = map.project(ll), cw = card.offsetWidth, ch = card.offsetHeight;
+  const gap = state.selected ? 46 : 16;
+  let x = p.x - cw/2, y = p.y - gap - ch, below = false;
+  if (y < 8){ y = p.y + 22; below = true; }
+  x = clamp(x, 8, W - cw - 8); y = clamp(y, 8, H - ch - 8);
+  card.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px)`;
+  card.style.setProperty("--arrow-x", clamp(p.x - x, 16, cw - 16) + "px");
+  card.classList.toggle("below", below);
+}
 function repaint(){ map.triggerRepaint(); }
 function pillPath(ctx, x, y, w, h){
   const r = h/2;
@@ -431,7 +458,7 @@ function drawBadges(items){
   const ctx = c.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
-  badgeHits = [];
+  badgeHits = []; modelHits = [];
   const zoom = map.getZoom(), close = zoom >= BADGE_MINZOOM;
   const small = W < 700;
   const selId = state.selected?.id;
@@ -443,6 +470,20 @@ function drawBadges(items){
     pts.push({it, x:p.x, y:p.y, sel: it.veh.id === selId});
   }
   pts.sort((a, b) => (a.sel - b.sel) || (a.y - b.y));
+  // tap targets for the 3D bodies themselves (close-up, where badges are far from the model)
+  if (zoom >= 14){
+    const zs = vehicleScale(), lift = Math.sin(map.getPitch() * Math.PI/180);
+    for (const p of pts){
+      const v = p.it.veh;
+      if (v.tunnel || !v.seg) continue;
+      const half = HALF_LEN[v.type] * zs;
+      const f = pointAtDist(v.seg, v.dist + half, v.lateral), r = pointAtDist(v.seg, v.dist - half, v.lateral);
+      const F = map.project([f.lon, f.lat]), Rr = map.project([r.lon, r.lat]);
+      const pxPerM = Math.max(0.2, Math.hypot(F.x - Rr.x, F.y - Rr.y) / (2*half));
+      modelHits.push({id:v.id, ax:F.x, ay:F.y, bx:Rr.x, by:Rr.y,
+                      tol:Math.max(14, 2.2*pxPerM), up:3.2*pxPerM*lift});
+    }
+  }
   // zoomed out: one coloured dot per vehicle
   if (!close){
     const r = Math.max(2.2, Math.min(4, 2.2 + (zoom - 10) * 0.6));
@@ -486,6 +527,12 @@ function drawBadges(items){
     }
     badgeHits.push({id:v.id, x:p.x, y:by + h/2, w:w + 8, h:h + 10});
   }
+  positionCard();
+}
+function distToSeg(px, py, ax, ay, bx, by){
+  const dx = bx-ax, dy = by-ay, L2 = dx*dx + dy*dy;
+  const f = L2 ? clamp(((px-ax)*dx + (py-ay)*dy)/L2, 0, 1) : 0;
+  return Math.hypot(px - (ax + f*dx), py - (ay + f*dy));
 }
 function badgeAt(pt){
   let best = null, bd = Infinity;
@@ -496,6 +543,13 @@ function badgeAt(pt){
     if (!inside) continue;
     const d = Math.hypot(pt.x - h.x, pt.y - h.y);
     if (d < bd){ bd = d; best = h; }
+  }
+  if (best) return best;
+  // otherwise: the vehicle body (ground footprint or its roof line)
+  for (const m of modelHits){
+    const d = Math.min(distToSeg(pt.x, pt.y, m.ax, m.ay, m.bx, m.by),
+                       distToSeg(pt.x, pt.y, m.ax, m.ay - m.up, m.bx, m.by - m.up));
+    if (d <= m.tol && d < bd){ bd = d; best = m; }
   }
   return best;
 }
@@ -584,11 +638,11 @@ function addMapLayers(){
     map.addSource("route-line",{type:"geojson",data:{type:"FeatureCollection",features:[]}});
     map.addLayer({id:"route-casing",type:"line",source:"route-line",
       filter:["==",["geometry-type"],"LineString"],
-      paint:{"line-color":"#ffffff","line-width":9,"line-opacity":0.95},
+      paint:{"line-color":"#ffffff","line-width":["interpolate",["linear"],["zoom"],11,3,15,5,18,7],"line-opacity":0.9},
       layout:{"line-cap":"round","line-join":"round"}});
     map.addLayer({id:"route-line",type:"line",source:"route-line",
       filter:["==",["geometry-type"],"LineString"],
-      paint:{"line-color":["get","color"],"line-width":5.5,"line-opacity":1},
+      paint:{"line-color":["get","color"],"line-width":["interpolate",["linear"],["zoom"],11,1.6,15,3,18,4.5],"line-opacity":0.95},
       layout:{"line-cap":"round","line-join":"round"}});
     map.addLayer({id:"route-stops",type:"circle",source:"route-line",
       filter:["==",["geometry-type"],"Point"],
@@ -600,13 +654,13 @@ function addMapLayers(){
     map.addSource("network",{type:"geojson",data:networkGeoJSON()});
     map.addLayer({id:"tram-lines-casing",type:"line",source:"network",
       filter:["==",["get","kind"],"tramline"], minzoom:11,
-      paint:{"line-color":"#ffffff","line-width":["interpolate",["linear"],["zoom"],11,2,14,3.6,16,5],
-             "line-opacity":0.9},
+      paint:{"line-color":"#ffffff","line-width":["interpolate",["linear"],["zoom"],11,1,14,1.8,17,2.8],
+             "line-opacity":0.7},
       layout:{"line-cap":"round","line-join":"round"}}, labelLayer);
     map.addLayer({id:"tram-lines",type:"line",source:"network",
       filter:["==",["get","kind"],"tramline"], minzoom:11,
-      paint:{"line-color":"#c8102e","line-width":["interpolate",["linear"],["zoom"],11,1.2,14,2.2,16,3.2],
-             "line-opacity":0.95},
+      paint:{"line-color":"#c8102e","line-width":["interpolate",["linear"],["zoom"],11,0.5,14,0.9,17,1.5],
+             "line-opacity":0.75},
       layout:{"line-cap":"round","line-join":"round"}}, labelLayer);
     map.addLayer({id:"stops-hit",type:"circle",source:"network",
       filter:["==",["get","kind"],"stop"], minzoom:12.8,
@@ -618,6 +672,7 @@ function addMapLayers(){
              "circle-stroke-color":"#fff","circle-stroke-width":1.2}});
   }
   if (!map.getLayer("vehicles-3d")) map.addLayer(vehicleLayer);
+  else map.moveLayer("vehicles-3d");     // keep vehicles above every line layer
   updateLandmarks();
 }
 function updateLandmarks(){
@@ -853,6 +908,7 @@ function showStop(name){
   $("card").style.display = "block";
   $("followBtn").style.display = "none";
   $("cardTitle").textContent = "🚏 " + e.name;
+  setTimeout(() => { positionCard(); repaint(); });
   const lines = [...e.lines.values()]
     .sort((a,b)=>a.type-b.type || a.name.localeCompare(b.name,undefined,{numeric:true}))
     .map(l=>`<span class="linechip" style="background:${l.color}">${l.name}</span>`).join(" ");
@@ -949,10 +1005,11 @@ function select(trip){
   const src = map.getSource("route-line");
   if (src) src.setData({type:"FeatureCollection",features:feats});
   for (const id of ["route-casing","route-line","route-stops"])
-    if (map.getLayer(id)) map.moveLayer(id);
+    if (map.getLayer(id)) map.moveLayer(id, map.getLayer("vehicles-3d") ? "vehicles-3d" : undefined);
   $("card").style.display = "block";
   const pos = positionNow(trip);
   if (pos) updateCard(trip, pos);
+  positionCard();
   repaint();
 }
 function updateCard(trip, pos){
