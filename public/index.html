@@ -406,6 +406,9 @@ function addMapLayers(){
   if (!map.getStyle()) return;
   const layers = map.getStyle().layers || [];
   const labelLayer = layers.find(l => l.type === "symbol")?.id;
+  for (const l of layers)
+    if (l.id.includes("poi") && map.getLayer(l.id))
+      map.setLayoutProperty(l.id, "visibility", "none");
   // hide the style's own 3D buildings; ours are styled consistently
   if (map.getLayer("building-3d"))
     map.setLayoutProperty("building-3d", "visibility", "none");
@@ -427,7 +430,7 @@ function addMapLayers(){
   if (hasVector && state.opts.buildings3d && !map.getLayer("3d-buildings")){
     map.addLayer({
       id:"3d-buildings", type:"fill-extrusion", source:"openmaptiles",
-      "source-layer":"building", minzoom:13.5,
+      "source-layer":"building", minzoom:14,
       filter:["!=",["get","hide_3d"],true],
       paint:{
         "fill-extrusion-color": state.opts.night ? "#3d4a61" : "#ddd3c2",
@@ -474,12 +477,12 @@ function addMapLayers(){
     map.addSource("network",{type:"geojson",data:networkGeoJSON()});
     map.addLayer({id:"tram-lines-casing",type:"line",source:"network",
       filter:["==",["get","kind"],"tramline"], minzoom:11,
-      paint:{"line-color":"#ffffff","line-width":["interpolate",["linear"],["zoom"],11,2.4,14,4.6,16,6.5],
+      paint:{"line-color":"#ffffff","line-width":["interpolate",["linear"],["zoom"],11,2,14,3.6,16,5],
              "line-opacity":0.9},
       layout:{"line-cap":"round","line-join":"round"}}, labelLayer);
     map.addLayer({id:"tram-lines",type:"line",source:"network",
       filter:["==",["get","kind"],"tramline"], minzoom:11,
-      paint:{"line-color":"#c8102e","line-width":["interpolate",["linear"],["zoom"],11,1.4,14,2.8,16,4],
+      paint:{"line-color":"#c8102e","line-width":["interpolate",["linear"],["zoom"],11,1.2,14,2.2,16,3.2],
              "line-opacity":0.95},
       layout:{"line-cap":"round","line-join":"round"}}, labelLayer);
     map.addLayer({id:"stops-hit",type:"circle",source:"network",
@@ -490,6 +493,34 @@ function addMapLayers(){
       paint:{"circle-radius":["interpolate",["linear"],["zoom"],12.8,2,15,3.6,17,5],
              "circle-color":["match",["get","mode"],"tram","#c8102e","sbahn","#007a33","#38618c"],
              "circle-stroke-color":"#fff","circle-stroke-width":1.2}});
+  }
+  if (!map.getSource("vehicle-labels")){
+    map.addSource("vehicle-labels",{type:"geojson",data:{type:"FeatureCollection",features:[]}});
+    const badgePaint = {
+      "circle-radius":["+",6,["*",2.7,["get","len"]]],
+      "circle-color":["case",["==",["get","sel"],1],"#111111",["get","color"]],
+      "circle-stroke-color":"#ffffff","circle-stroke-width":1.6,
+      "circle-translate":[0,-20]};
+    const textLayout = {
+      "text-field":["get","name"],"text-size":11,
+      "text-font":["Noto Sans Bold"],
+      "text-offset":[0,-1.82],"text-allow-overlap":true,"text-ignore-placement":true};
+    map.addLayer({id:"vehicle-badge",type:"circle",source:"vehicle-labels",
+      minzoom:12.6, paint:badgePaint});
+    map.addLayer({id:"vehicle-badge-text",type:"symbol",source:"vehicle-labels",
+      minzoom:12.6, layout:textLayout,
+      paint:{"text-color":"#ffffff"}});
+    map.addLayer({id:"vehicle-badge-tunnel",type:"circle",source:"vehicle-labels",
+      filter:["==",["get","tunnel"],1], paint:badgePaint});
+    map.addLayer({id:"vehicle-badge-tunnel-text",type:"symbol",source:"vehicle-labels",
+      filter:["==",["get","tunnel"],1], layout:textLayout,
+      paint:{"text-color":"#ffffff"}});
+    map.addLayer({id:"vehicle-tunnel-tag",type:"symbol",source:"vehicle-labels",
+      filter:["==",["get","tunnel"],1],
+      layout:{"text-field":"in City Tunnel","text-size":9,
+        "text-font":["Noto Sans Bold"],
+        "text-offset":[0,-0.55],"text-allow-overlap":true,"text-ignore-placement":true},
+      paint:{"text-color":"#ffffff","text-halo-color":"rgba(20,30,45,0.85)","text-halo-width":2}});
   }
   if (!map.getLayer("vehicles-3d")) map.addLayer(vehicleLayer);
   updateLandmarks();
@@ -531,6 +562,7 @@ map.on("load", async () => {
     `${state.data.trips.length.toLocaleString()} tram, bus and S-Bahn trips through the ` +
     `the whole city of Leipzig, border to border, on ${state.data.meta.date_label}. ${state.data.meta.note}` +
     (total ? ` ${routed} of ${total} stop-to-stop sections follow real track/road geometry.` : "");
+  for (const t of state.data.trips) tripById.set(t.id, t);
   buildStopIndex();
   addMapLayers();
   drawHistogram();
@@ -639,6 +671,7 @@ function positionAt(trip, t){
 }
 
 const stopIndex = new Map();
+const tripById = new Map();
 function buildStopIndex(){
   for (const trip of state.data.trips){
     const r = routeOf(trip);
@@ -708,8 +741,7 @@ function renderVehicles(ts, dt){
   const b = map.getBounds();
   const padX = (b.getEast()-b.getWest())*0.25, padY = (b.getNorth()-b.getSouth())*0.25;
   const view = {w:b.getWest()-padX, e:b.getEast()+padX, s:b.getSouth()-padY, n:b.getNorth()+padY};
-  const seen = new Set();
-  const vehicles = [];
+  const vehicles = [], badges = [];
   let nTram=0, nBus=0, nTrain=0;
   for (const trip of state.data.trips){
     const r = routeOf(trip);
@@ -720,28 +752,15 @@ function renderVehicles(ts, dt){
     if (!pos) continue;
     if (pos.lon<12.23||pos.lon>12.55||pos.lat<51.23||pos.lat>51.455) continue;
     if (r.type===0) nTram++; else if (r.type===2) nTrain++; else nBus++;
-    seen.add(trip.id);
     const inView = pos.lon>view.w && pos.lon<view.e && pos.lat>view.s && pos.lat<view.n;
-    if (inView) vehicles.push({id:trip.id, type:r.type, seg:pos.seg, dist:pos.dist,
+    if (!inView) continue;
+    vehicles.push({id:trip.id, type:r.type, seg:pos.seg, dist:pos.dist,
                    lateral:pos.lateral, tunnel:pos.tunnel});
-    let m = state.markers.get(trip.id);
-    if (!m){
-      const el = document.createElement("button");
-      el.className = "veh" + (r.type===3 ? " bus" : "");
-      el.innerHTML = `<span class="pill" style="background:${colorOf(trip)}">${r.name}</span>` +
-                     `<span class="tunnel-tag">in City Tunnel</span>`;
-      el.title = `${modeName(r.type)} ${r.name} → ${trip.headsign}`;
-      el.addEventListener("click", ev => { ev.stopPropagation(); select(trip); });
-      m = new maplibregl.Marker({element:el, offset:[0,-26]})
-        .setLngLat([pos.lon,pos.lat]).addTo(map);
-      state.markers.set(trip.id, m);
-    }
-    const el = m.getElement();
-    if (!inView){ if (el.style.display!=="none") el.style.display="none"; continue; }
-    if (el.style.display==="none") el.style.display="";
-    m.setLngLat([pos.lon,pos.lat]);
-    m.getElement().classList.toggle("sel", state.selected?.id === trip.id);
-    m.getElement().classList.toggle("tunnel", !!pos.tunnel);
+    badges.push({type:"Feature",
+      geometry:{type:"Point",coordinates:[pos.lon,pos.lat]},
+      properties:{id:trip.id, name:r.name, len:r.name.length,
+        color:colorOf(trip), tunnel:pos.tunnel?1:0,
+        sel:state.selected?.id===trip.id?1:0}});
     if (state.follow && state.selected?.id === trip.id && ts-lastFollow > 600){
       lastFollow = ts;
       map.easeTo({center:[pos.lon,pos.lat], duration:650});
@@ -749,9 +768,8 @@ function renderVehicles(ts, dt){
     if (state.selected?.id === trip.id) updateCard(trip, pos);
   }
   state.vehicles = vehicles;
-  for (const [id,m] of state.markers){
-    if (!seen.has(id)){ m.remove(); state.markers.delete(id); }
-  }
+  map.getSource("vehicle-labels")?.setData(
+    {type:"FeatureCollection",features:badges});
   $("countTram").textContent = nTram;
   $("countBus").textContent = nBus;
   $("countTrain").textContent = nTrain;
@@ -890,7 +908,12 @@ $("followBtn").onclick = () => {
   }
 };
 map.on("click", e => {
-  if (e.originalEvent.target.closest(".veh")) return;
+  const hit = map.queryRenderedFeatures(e.point,
+    {layers:["vehicle-badge","vehicle-badge-tunnel"].filter(id=>map.getLayer(id))});
+  if (hit.length){
+    const trip = tripById.get(hit[0].properties.id);
+    if (trip){ select(trip); return; }
+  }
   // nearest stop within 38 px wins (reliable on touch + pitched map)
   let best=null, bd=38;
   for (const s of stopIndex.values()){
