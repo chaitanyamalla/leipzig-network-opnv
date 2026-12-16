@@ -921,8 +921,24 @@ function badgeAt(pt){
   return best;
 }
 
+// Tram and S-Bahn lines drawn from the exact paths vehicles follow: every direction,
+// joined through stations (stitched sections), each stop pair once, and a single line
+// where both directions really share one track.
 function networkGeoJSON(){
-  const feats = [], seenSeg = new Set(), stopMode = new Map();
+  const feats = [], drawn = new Map(), stopMode = new Map();
+  const sameTrack = (p, q) => {           // p lies on q (within ~3 m) at 25/50/75 %
+    const s = withCum(p), kx = 111320*Math.cos(p[0][1]*Math.PI/180), ky = 110540;
+    return [0.25, 0.5, 0.75].every(f => {
+      const x = rawPointAtDist(s, f*s.total);
+      let best = Infinity;
+      for (let i = 0; i < q.length - 1; i++){
+        const A = q[i], B = q[i+1], vx = (B[0]-A[0])*kx, vy = (B[1]-A[1])*ky, L2 = vx*vx + vy*vy;
+        const t = L2 ? Math.max(0, Math.min(1, (((x[0]-A[0])*kx)*vx + ((x[1]-A[1])*ky)*vy)/L2)) : 0;
+        best = Math.min(best, Math.hypot((x[0]-A[0])*kx - t*vx, (x[1]-A[1])*ky - t*vy));
+      }
+      return best < 3;
+    });
+  };
   for (const trip of state.data.trips){
     const r = routeOf(trip);
     for (const s of trip.stops){
@@ -930,14 +946,18 @@ function networkGeoJSON(){
       if (!stopMode.has(s[4]) || mode==="tram")
         stopMode.set(s[4],{lon:s[2],lat:s[3],name:s[4],mode});
     }
-    if (r.type !== 0) continue;
+    if (r.type === 3) continue;
     for (let i=0;i<trip.stops.length-1;i++){
       const a=trip.stops[i], b=trip.stops[i+1];
-      const key=[a[4],b[4]].sort().join("|");
-      if (seenSeg.has(key)) continue;
-      seenSeg.add(key);
-      feats.push({type:"Feature",properties:{kind:"tramline"},
-        geometry:{type:"LineString",coordinates:segmentFor(a,b).pts}});
+      if (r.type === 2 && TUNNEL_STOPS.has(a[4]) && TUNNEL_STOPS.has(b[4])) continue;   // tunnel: dashed line
+      const k = `${r.type}|${a[2]},${a[3]}>${b[2]},${b[3]}`;
+      if (drawn.has(k)) continue;
+      const pts = tripSeg(trip, i).pts;
+      drawn.set(k, pts);
+      const other = drawn.get(`${r.type}|${b[2]},${b[3]}>${a[2]},${a[3]}`);
+      if (other && sameTrack(pts, other)) continue;      // single track: one line is enough
+      feats.push({type:"Feature", properties:{kind: r.type === 0 ? "tramline" : "sbahnline"},
+        geometry:{type:"LineString", coordinates:pts}});
     }
   }
   for (const s of stopMode.values())
@@ -1027,15 +1047,14 @@ function addMapLayers(){
   }
   if (state.data && state.opts.stops && !map.getSource("network")){
     map.addSource("network",{type:"geojson",data:networkGeoJSON()});
-    map.addLayer({id:"tram-lines-casing",type:"line",source:"network",
-      filter:["==",["get","kind"],"tramline"], minzoom:11,
-      paint:{"line-color":"#ffffff","line-width":["interpolate",["linear"],["zoom"],11,1,14,1.8,17,2.8],
-             "line-opacity":0.7},
+    // thin, opaque lines (no casing): overlapping sections don't darken each other
+    map.addLayer({id:"sbahn-lines",type:"line",source:"network",
+      filter:["==",["get","kind"],"sbahnline"], minzoom:11,
+      paint:{"line-color":"#5fae7f","line-width":["interpolate",["linear"],["zoom"],11,0.6,14,0.9,17,1.4]},
       layout:{"line-cap":"round","line-join":"round"}}, labelLayer);
     map.addLayer({id:"tram-lines",type:"line",source:"network",
       filter:["==",["get","kind"],"tramline"], minzoom:11,
-      paint:{"line-color":"#c8102e","line-width":["interpolate",["linear"],["zoom"],11,0.5,14,0.9,17,1.5],
-             "line-opacity":0.75},
+      paint:{"line-color":"#e0707f","line-width":["interpolate",["linear"],["zoom"],11,0.4,14,0.7,17,1.1]},
       layout:{"line-cap":"round","line-join":"round"}}, labelLayer);
     map.addLayer({id:"stops-hit",type:"circle",source:"network",
       filter:["==",["get","kind"],"stop"], minzoom:12.8,
@@ -1593,7 +1612,7 @@ $("opt3d").onchange = e => {
 };
 $("optStops").onchange = e => {
   state.opts.stops = e.target.checked;
-  for (const id of ["tram-lines","tram-lines-casing","stops","stops-hit"])
+  for (const id of ["tram-lines","sbahn-lines","stops","stops-hit"])
     if (map.getLayer(id)) map.setLayoutProperty(id,"visibility",e.target.checked?"visible":"none");
   if (e.target.checked) addMapLayers();
 };
