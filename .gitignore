@@ -1,0 +1,5 @@
+# Downloaded feeds and routing caches (rebuild via scripts/, see README)
+data/
+__pycache__/
+*.pyc
+.vercel
