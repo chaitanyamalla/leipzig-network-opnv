@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parent.parent
 BBOX = (51.2381, 12.2366, 51.4482, 12.5425)          # S, W, N, E
 MAX_TURN = 70.0
 MAX_SNAP = 120.0
+SWITCH_PENALTY = 45.0      # metres: changing track at a switch must be worth it
+SNAP_RANK_PENALTY = 25.0   # metres: prefer the track nearest each platform
 OVERPASS = ["https://overpass-api.de/api/interpreter",
             "https://overpass.kumi.systems/api/interpreter"]
 QUERIES = {
@@ -79,8 +81,8 @@ def fetch_osm(name):
 class Graph:
     def __init__(self, path):
         data = json.loads(Path(path).read_text())
-        self.adj = defaultdict(list); self.coord = {}; self.segments = []
-        for el in data["elements"]:
+        self.adj = defaultdict(list); self.coord = {}; self.segments = []; self.seg_way = []
+        for wi, el in enumerate(data["elements"]):
             nodes, geom = el.get("nodes", []), el.get("geometry", [])
             for nid, g in zip(nodes, geom):
                 if g:
@@ -89,8 +91,8 @@ class Graph:
                 if u == v or u not in self.coord or v not in self.coord:
                     continue
                 d = hav(self.coord[u], self.coord[v])
-                self.adj[u].append((v, d)); self.adj[v].append((u, d))
-                self.segments.append((u, v))
+                self.adj[u].append((v, d, wi)); self.adj[v].append((u, d, wi))
+                self.segments.append((u, v)); self.seg_way.append(wi)
         self.grid = defaultdict(list)
         for i, (u, v) in enumerate(self.segments):
             a, b = self.coord[u], self.coord[v]
@@ -131,25 +133,37 @@ class Graph:
                 out.append(c)
         return out
 
-    def route(self, a, b):
+    def route(self, a, b, came_from=None, going_to=None):
         """Shortest turn-constrained route over the candidate snaps at both stops."""
         best = None
-        for sa in self.snap_all(a):
-            for sb in self.snap_all(b):
-                r = self.route_between(a, b, sa, sb)
-                if r and (best is None or poly_len(r) < best[0]):
-                    best = (poly_len(r), r)
+        for ra, sa in enumerate(self.snap_all(a)):
+            for rb, sb in enumerate(self.snap_all(b)):
+                r = self.route_between(a, b, sa, sb, came_from, going_to)
+                if r:
+                    cost = poly_len(r) + SNAP_RANK_PENALTY*(ra + rb)   # stay on the platform's own track
+                    if best is None or cost < best[0]:
+                        best = (cost, r)
         return best[1] if best else None
 
-    def route_between(self, a, b, sa, sb):
+    def route_between(self, a, b, sa, sb, came_from=None, going_to=None):
+        """came_from / going_to: unit travel directions (x, y) arriving at a and
+        leaving b; trams can't reverse, so the path must leave a and reach b that way."""
         pa, pb = sa[2], sb[2]
+        def along(p, q, d):      # does p -> q head roughly along direction d?
+            if d is None: return True
+            (px, py), (qx, qy) = to_xy(p), to_xy(q)
+            vx, vy = qx - px, qy - py
+            return math.hypot(vx, vy) < 0.5 or vx*d[0] + vy*d[1] > -0.2*math.hypot(vx, vy)
         if sa[0] == sb[0]:
-            return [a, pa, pb, b]
+            return [pa, pb]
         ua, va = self.segments[sa[0]]; ub, vb = self.segments[sb[0]]
         C = lambda n: pa if n == "A" else self.coord[n]
         best, prev, pq, tie = {}, {}, [], 0
+        wa, wb = self.seg_way[sa[0]], self.seg_way[sb[0]]
         for n in (ua, va):
-            st = ("A", n); d = hav(pa, C(n))
+            if not along(pa, C(n), came_from):
+                continue
+            st = ("A", n, wa); d = hav(pa, C(n))
             best[st] = d; tie += 1; heapq.heappush(pq, (d + hav(C(n), pb), d, tie, st))
         found = None
         while pq:
@@ -158,18 +172,19 @@ class Graph:
                 break
             if d > best.get(st, 1e18):
                 continue
-            p, u = st
+            p, u, wcur = st
             if u in (ub, vb):
                 other = vb if u == ub else ub
                 # continue along the goal segment toward pb (must not reverse)
-                if deflection(C(p), C(u), self.coord[other]) <= MAX_TURN or hav(C(u), pb) < 1:
-                    tot = d + hav(C(u), pb)
+                if (deflection(C(p), C(u), self.coord[other]) <= MAX_TURN or hav(C(u), pb) < 1) and along(C(u), pb, going_to):
+                    tot = d + hav(C(u), pb) + (SWITCH_PENALTY if wb != wcur and len(self.adj[u]) > 2 else 0)
                     if not found or tot < found[0]:
                         found = (tot, st)
-            for w, wt in self.adj[u]:
+            junction = len(self.adj[u]) > 2
+            for w, wt, wway in self.adj[u]:
                 if w == p or deflection(C(p), C(u), self.coord[w]) > MAX_TURN:
                     continue
-                ns, nd = (u, w), d + wt
+                ns, nd = (u, w, wway), d + wt + (SWITCH_PENALTY if junction and wway != wcur else 0)
                 if nd < best.get(ns, 1e18):
                     best[ns] = nd; prev[ns] = st
                     tie += 1; heapq.heappush(pq, (nd + hav(self.coord[w], pb), nd, tie, ns))
@@ -182,7 +197,7 @@ class Graph:
                 break
             st = prev[st]
         path.reverse()
-        return [a, pa] + [self.coord[n] for n in path] + [pb, b]
+        return [pa] + [self.coord[n] for n in path] + [pb]
 
 
 def simplify(pts, tol_m=2.0):
@@ -239,13 +254,27 @@ def osrm_route(a, b):
 def main():
     data = json.loads((ROOT/"public/data.json").read_text())
     idx = data["stopIndex"]; old = data["segments"]
-    pairs = {}
+    pairs, ctx = {}, defaultdict(lambda: [set(), set()])
     for tr in data["trips"]:
         typ = data["routes"][tr["route"]]["type"]
-        for s1, s2 in zip(tr["stops"], tr["stops"][1:]):
-            a, b = tuple(idx[s1[2]][:2]), tuple(idx[s2[2]][:2])
+        P = [tuple(idx[s[2]][:2]) for s in tr["stops"]]
+        for n in range(len(P) - 1):
+            a, b = P[n], P[n+1]
             if a != b:
                 pairs[(typ, a, b)] = True
+                if n > 0 and P[n-1] != a: ctx[(a, b)][0].add(P[n-1])
+                if n + 2 < len(P) and P[n+2] != b: ctx[(a, b)][1].add(P[n+2])
+    def unit_dir(frm, to_list, reverse=False):
+        """Common direction of travel (frm -> to, or to -> frm) if all neighbours agree."""
+        vs = []
+        for q in to_list:
+            (x0, y0), (x1, y1) = to_xy(q if reverse else frm), to_xy(frm if reverse else q)
+            L = math.hypot(x1 - x0, y1 - y0)
+            if L > 20: vs.append(((x1 - x0)/L, (y1 - y0)/L))
+        if not vs: return None
+        sx, sy = sum(v[0] for v in vs), sum(v[1] for v in vs); L = math.hypot(sx, sy)
+        if any(v[0]*sx + v[1]*sy < 0 for v in vs) or L == 0: return None
+        return (sx/L, sy/L)
     rail_keys = {key(a, b) for (t, a, b) in pairs if t in (0, 2)}
     tram = Graph(fetch_osm("osm_tram_city.json"))
     rail = Graph(fetch_osm("osm_rail_city.json"))
@@ -257,7 +286,10 @@ def main():
         straight = hav(a, b)
         stat = report["stats"][str(typ)]
         if typ in (0, 2):
-            pts = (tram if typ == 0 else rail).route(a, b)
+            came = unit_dir(a, ctx[(a, b)][0], reverse=True)      # previous stop -> a
+            going = unit_dir(b, ctx[(a, b)][1])                   # b -> next stop
+            g = tram if typ == 0 else rail
+            pts = g.route(a, b, came, going) or g.route(a, b)
             if pts and straight > 30 and not (0.8*straight <= poly_len(pts) <= 2.6*straight):
                 stat["implausible"] += 1; pts = None
         elif typ == 3 and k in rail_keys:
