@@ -43,13 +43,14 @@ def add_face(tile, pts, colour):
     ids = []
     for (e, n, z) in pts:
         q = (round((e-tile[0]*TILE)*10), round((n-tile[1]*TILE)*10), round((z-90.0)*10))
-        key = (q, rgb)
+        key = (q, rgb, round(nx*8), round(ny*8), round(nz*8))
         vid = t["verts"].get(key)
         if vid is None:
             vid = len(t["pos"]) // 3
             t["verts"][key] = vid
             t["pos"].extend(q)
             t["col"].append(rgb)
+            t["nor"].extend((round(nx*127), round(ny*127), round(nz*127)))
         ids.append(vid)
     for i in range(1, len(ids)-1):
         t["idx"].extend((ids[0], ids[i], ids[i+1]))
@@ -87,11 +88,12 @@ for (tx, ty), t in sorted(tiles.items()):
     with open(OUT/name, "wb") as f:
         f.write(struct.pack("<4sIIddf", b"L2T2", nv, len(t["idx"]),
                             tx*TILE, ty*TILE, 90.0))
-        # 8-byte vertices: i16 x,y,z, u8 palette, u8 pad
+        # 12-byte vertices: i16 x,y,z, u8 palette, i8 nx,ny,nz, 2 pad
         vb = bytearray()
         for i in range(nv):
-            vb += struct.pack("<hhhBB", t["pos"][3*i], t["pos"][3*i+1],
-                              t["pos"][3*i+2], t["col"][i], 0)
+            vb += struct.pack("<hhhBbbbBB", t["pos"][3*i], t["pos"][3*i+1],
+                              t["pos"][3*i+2], t["col"][i],
+                              t["nor"][3*i], t["nor"][3*i+1], t["nor"][3*i+2], 0, 0)
         f.write(vb)
         f.write(struct.pack(f"<{len(t['idx'])}I", *t["idx"]))
     index.append({"file": name, "tx": tx, "ty": ty, "verts": nv,

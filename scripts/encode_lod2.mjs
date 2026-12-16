@@ -8,9 +8,9 @@ let total = 0;
 for (const fn of readdirSync(dir).filter(f => f.endsWith('.bin'))) {
   const d = readFileSync(dir + fn);
   const nv = d.readUInt32LE(4), ni = d.readUInt32LE(8);
-  const verts = new Uint8Array(d.subarray(32, 32 + nv * 8));
-  const idx = new Uint32Array(ni); for (let i=0;i<ni;i++) idx[i]=d.readUInt32LE(32+nv*8+i*4);
-  const encV = MeshoptEncoder.encodeVertexBuffer(verts, nv, 8);
+  const verts = new Uint8Array(d.subarray(32, 32 + nv * 12));
+  const idx = new Uint32Array(ni); for (let i=0;i<ni;i++) idx[i]=d.readUInt32LE(32+nv*12+i*4);
+  const encV = MeshoptEncoder.encodeVertexBuffer(verts, nv, 12);
   const encI = MeshoptEncoder.encodeIndexBuffer(new Uint8Array(idx.buffer), ni, 4);
   const head = Buffer.alloc(40);
   d.copy(head, 0, 0, 32); head.write('L2M1', 0);

@@ -420,8 +420,8 @@ function lonLatToUtm33(lon, lat){
   return [e, n];
 }
 const LOD2_PALETTE = [
-  [168,96,72],[150,84,66],[176,110,80],[140,90,74],[158,102,78],
-  [226,214,192],[216,200,172],[232,222,202],[208,192,168],[222,206,184],
+  [196,168,148],[190,162,142],[202,176,156],[186,158,140],[194,170,150],
+  [246,242,234],[244,239,230],[247,244,238],[243,237,228],[245,241,233],
 ].map(c => c.map(v => v/255));
 const lod2Layer = {
   id:"lod2-buildings", type:"custom", renderingMode:"3d",
@@ -434,26 +434,28 @@ const lod2Layer = {
     this.material = new THREE.ShaderMaterial({
       uniforms:{uNight:{value:0}},
       vertexShader:`
-        attribute float aColor;
-        varying vec3 vPos; varying float vColor;
+        attribute vec3 aColor; attribute vec3 aNormal;
+        varying vec3 vNormal; varying vec3 vColor;
         void main(){
           vColor = aColor;
-          vPos = position;
+          vNormal = aNormal;
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }`,
       fragmentShader:`
         precision highp float;
-        varying vec3 vPos; varying float vColor;
+        varying vec3 vNormal; varying vec3 vColor;
         uniform float uNight;
         vec3 palette(float i){
           ${LOD2_PALETTE.map((c,i)=>`if (i < ${i}.5) return vec3(${c.map(v=>v.toFixed(3)).join(",")});`).join("\n          ")}
           return vec3(0.85,0.8,0.72);
         }
         void main(){
-          vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
+          vec3 n = normalize(vNormal);
           if (n.z < 0.0) n = -n;
-          float diff = 0.62 + 0.38 * max(0.0, dot(n, normalize(vec3(-0.45,0.55,0.72))));
-          vec3 col = palette(vColor) * diff;
+          float diff = 0.90 + 0.10 * max(0.0, dot(n, normalize(vec3(-0.45,0.55,0.72))));
+          float sky = 0.92 + 0.08 * n.z;
+          vec3 col = vColor * diff * sky;
+          col = pow(col, vec3(0.92));
           col = mix(col, col * vec3(0.32,0.38,0.55), uNight);
           gl_FragColor = vec4(col, 1.0);
         }`,
@@ -491,8 +493,8 @@ async function loadLod2Tile(tx, ty){
     const nv = dv.getUint32(4, true), ni = dv.getUint32(8, true);
     const originE = dv.getFloat64(12, true), originN = dv.getFloat64(20, true);
     const encVLen = dv.getUint32(32, true), encILen = dv.getUint32(36, true);
-    const verts = new Uint8Array(nv * 8);
-    dec.decodeVertexBuffer(verts, nv, 8, bin.subarray(40, 40 + encVLen));
+    const verts = new Uint8Array(nv * 12);
+    dec.decodeVertexBuffer(verts, nv, 12, bin.subarray(40, 40 + encVLen));
     const idxBytes = new Uint8Array(ni * 4);
     dec.decodeIndexBuffer(idxBytes, ni, 4, bin.subarray(40 + encVLen, 40 + encVLen + encILen));
     const idx = new Uint32Array(idxBytes.buffer);
@@ -500,22 +502,26 @@ async function loadLod2Tile(tx, ty){
     const [clon, clat] = utm33ToLonLat(originE + 1000, originN + 1000);
     const centre = maplibregl.MercatorCoordinate.fromLngLat([clon, clat], 0);
     const mScale = centre.meterInMercatorCoordinateUnits();
-    const pos = new Float32Array(nv * 3), col = new Float32Array(nv);
+    const pos = new Float32Array(nv * 3), col = new Float32Array(nv * 3), nor = new Float32Array(nv * 3);
     const vdv = new DataView(verts.buffer);
     for (let i = 0; i < nv; i++){
-      const e = originE + vdv.getInt16(i*8, true) / 10;
-      const n = originN + vdv.getInt16(i*8 + 2, true) / 10;
-      const z = 90 + vdv.getInt16(i*8 + 4, true) / 10;
+      const e = originE + vdv.getInt16(i*12, true) / 10;
+      const n = originN + vdv.getInt16(i*12 + 2, true) / 10;
+      const z = 90 + vdv.getInt16(i*12 + 4, true) / 10;
       const [lon, lat] = utm33ToLonLat(e, n);
       const mc = maplibregl.MercatorCoordinate.fromLngLat([lon, lat], z - 110);
       pos[i*3]   = (mc.x - centre.x) / mScale;
       pos[i*3+1] = (mc.y - centre.y) / mScale;
       pos[i*3+2] = (mc.z - centre.z) / mScale;
-      col[i] = verts[i*8 + 6];
+      const pal = LOD2_PALETTE[verts[i*12 + 6]]; col[i*3] = pal[0]; col[i*3+1] = pal[1]; col[i*3+2] = pal[2];
+      nor[i*3] = vdv.getInt8(i*12 + 7) / 127;
+      nor[i*3+1] = vdv.getInt8(i*12 + 8) / 127;
+      nor[i*3+2] = vdv.getInt8(i*12 + 9) / 127;
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute("aColor", new THREE.BufferAttribute(col, 1));
+    geo.setAttribute("aColor", new THREE.BufferAttribute(col, 3));
+    geo.setAttribute("aNormal", new THREE.BufferAttribute(nor, 3));
     geo.setIndex(new THREE.BufferAttribute(idx, 1));
     const mesh = new THREE.Mesh(geo, lod2Layer.material);
     mesh.matrixAutoUpdate = false; mesh.frustumCulled = false;
