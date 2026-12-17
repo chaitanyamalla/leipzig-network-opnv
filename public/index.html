@@ -68,6 +68,9 @@
   #layers label{display:flex;align-items:center;gap:8px;margin:7px 0;cursor:pointer;color:#3d4f63}
   #layers select{width:100%;margin:2px 0 8px}
   #wx{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+  .compass-ctrl{border-radius:50%!important;overflow:hidden}
+  .compass-ctrl button{width:38px!important;height:38px!important;display:flex;align-items:center;justify-content:center;border-radius:50%}
+  body.night .compass-ctrl button{background:#1d2633}
   #badges{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
   body.night .panel{background:rgba(16,22,34,.92);color:#e8eef7;border-color:rgba(255,255,255,.14)}
   body.night #head .sub,body.night .mode span,body.night #date,body.night .ticks{color:#9fb0c3}
@@ -265,7 +268,29 @@ const map = new maplibregl.Map({
   ...CAMERAS.centre,
   attributionControl:{compact:true}, fadeDuration:0,
 });
-map.addControl(new maplibregl.NavigationControl({visualizePitch:true}), "bottom-right");
+// Compass like Google Maps: the needle turns with the map; tap to face north again
+class CompassControl {
+  onAdd(map){
+    this.map = map;
+    const box = document.createElement("div");
+    box.className = "maplibregl-ctrl maplibregl-ctrl-group compass-ctrl";
+    box.innerHTML = `<button type="button" title="Point north" aria-label="Point north">
+      <svg viewBox="0 0 40 40" width="30" height="30"><g class="needle">
+        <polygon points="20,5 25.5,20 14.5,20" fill="#e53935"/>
+        <polygon points="20,35 25.5,20 14.5,20" fill="#b0b8c1"/>
+        <circle cx="20" cy="20" r="2.2" fill="#fff" stroke="#6b7682" stroke-width="1"/>
+        <text x="20" y="4.6" text-anchor="middle" font-size="6.5" font-weight="800" fill="#e53935" font-family="system-ui,sans-serif">N</text>
+      </g></svg></button>`;
+    this.needle = box.querySelector(".needle");
+    box.querySelector("button").onclick = () => map.easeTo({bearing:0, duration:500});
+    this.update = () => this.needle.setAttribute("transform", `rotate(${-map.getBearing()} 20 20)`);
+    map.on("rotate", this.update); this.update();
+    return (this.box = box);
+  }
+  onRemove(){ this.map.off("rotate", this.update); this.box.remove(); }
+}
+map.addControl(new CompassControl(), "bottom-right");
+map.addControl(new maplibregl.NavigationControl({visualizePitch:true, showCompass:false}), "bottom-right");
 // your location: blue dot + button that brings you back to it, like Google Maps
 const geolocate = new maplibregl.GeolocateControl({
   positionOptions:{enableHighAccuracy:true}, trackUserLocation:true, showUserHeading:true,
