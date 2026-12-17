@@ -552,7 +552,9 @@ const vehicleLayer = {
       const live = positionNow(veh.trip);
       if (live){ veh.seg = live.seg; veh.dist = live.dist;
                  veh.lateral = live.lateral; veh.tunnel = live.tunnel;
-                 badgeItems.push({veh, lon:live.lon, lat:live.lat}); }
+                 veh.si = live.si; updateBack(veh, dtR);
+                 const c = veh.back > 0.05 ? pointOnTrip(veh, 0) : live;
+                 badgeItems.push({veh, lon:c.lon, lat:c.lat}); }
       if (!live || veh.tunnel) continue;          // underground S-Bahn: number pill only
       veh.si = live.si;
       const lay = LAYOUT[veh.type] || LAYOUT[3];
@@ -1455,9 +1457,48 @@ function tripSeg(trip, i){
 }
 // A point at `off` metres from the vehicle centre along its trip, crossing stops;
 // beyond the trip's first/last stop it continues straight on.
+// The timetable sometimes puts two vehicles of the same kind on the same spot of the
+// same track (e.g. lines 3 and 4 at a shared stop). Like real trams, the one leaving
+// later waits behind: it is moved back along its own path by `back` metres.
+const QUEUE_LEN = {0:31.5, 2:51, 3:13.5};
+const backTarget = new Map(), backNow = new Map();
+function queueVehicles(list){
+  backTarget.clear();
+  const kx = 111320*Math.cos(51.34*Math.PI/180), ky = 110540, cell = 0.0008, grid = new Map();
+  for (const v of list){
+    if (v.tunnel || v.lon === undefined) continue;
+    const k = Math.floor(v.lon/cell) + "," + Math.floor(v.lat/cell);
+    if (!grid.has(k)) grid.set(k, []); grid.get(k).push(v);
+  }
+  const leaves = v => v.trip.stops[Math.min(v.si ?? 0, v.trip.stops.length - 1)][1];
+  for (const a of list){
+    if (a.tunnel || a.lon === undefined) continue;
+    const cx = Math.floor(a.lon/cell), cy = Math.floor(a.lat/cell), L = QUEUE_LEN[a.type];
+    const ux = Math.sin(a.bearing*Math.PI/180), uy = Math.cos(a.bearing*Math.PI/180);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (const b of grid.get((cx+dx) + "," + (cy+dy)) || []){
+      if (b === a || b.type !== a.type) continue;
+      const hd = Math.abs(((a.bearing - b.bearing + 540) % 360) - 180);
+      if (hd > 35) continue;                                       // other direction or crossing
+      const rx = (b.lon - a.lon)*kx, ry = (b.lat - a.lat)*ky;
+      const along = rx*ux + ry*uy, perp = Math.abs(rx*uy - ry*ux);
+      if (perp > 3 || Math.abs(along) >= L) continue;              // parallel track, or not overlapping
+      const aBehind = along > 0.5 || (Math.abs(along) <= 0.5 && (leaves(a) > leaves(b) || (leaves(a) === leaves(b) && a.id > b.id)));
+      if (aBehind) backTarget.set(a.id, Math.max(backTarget.get(a.id) || 0, L - along));
+    }
+  }
+}
+// per-frame: glide toward the queue offset instead of jumping
+function updateBack(veh, dt){
+  const target = backTarget.get(veh.id) || 0;
+  let cur = backNow.has(veh.id) ? backNow.get(veh.id) : target;
+  const step = 8*dt;                                               // metres per second
+  cur += Math.max(-step, Math.min(step, target - cur));
+  if (cur < 0.05 && target === 0) backNow.delete(veh.id); else backNow.set(veh.id, cur);
+  veh.back = cur;
+}
 function pointOnTrip(veh, off){
   const trip = veh.trip, last = trip.stops.length - 2;
-  let i = veh.si ?? 0, d = veh.dist + off, seg = tripSeg(trip, i);
+  let i = veh.si ?? 0, d = veh.dist + off - (veh.back || 0), seg = tripSeg(trip, i);
   while (d < 0 && i > 0){ i--; seg = tripSeg(trip, i); d += seg.total; }
   while (d > seg.total && i < last){ d -= seg.total; i++; seg = tripSeg(trip, i); }
   if (d < 0 || d > seg.total){
@@ -1692,10 +1733,11 @@ function renderVehicles(ts, dt){
     const inView = pos.lon>view.w && pos.lon<view.e && pos.lat>view.s && pos.lat<view.n;
     if (!inView) continue;
     vehicles.push({id:trip.id, trip, type:r.type, seg:pos.seg, si:pos.si, dist:pos.dist,
-                   lateral:pos.lateral, tunnel:pos.tunnel});
+                   lateral:pos.lateral, tunnel:pos.tunnel, lon:pos.lon, lat:pos.lat, bearing:pos.bearing});
     if (state.selected?.id === trip.id) updateCard(trip, pos);
   }
   state.vehicles = vehicles;
+  queueVehicles(vehicles);
   $("countTram").textContent = nTram;
   $("countBus").textContent = nBus;
   $("countTrain").textContent = nTrain;
