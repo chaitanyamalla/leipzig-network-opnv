@@ -65,6 +65,15 @@
     text-shadow:0 1px 0 #fff,0 -1px 0 #fff,1px 0 0 #fff,-1px 0 0 #fff;white-space:nowrap}
   #layers{left:16px;top:190px;width:230px;display:none;font-size:14px}
   #layers h2{margin:0 0 8px;font-size:16px}
+  #sky{left:16px;top:190px;display:none;font-size:13px;padding:10px 12px;z-index:3}
+  .skyrow{display:flex;align-items:center;gap:6px;margin:4px 0;flex-wrap:wrap}
+  .skyrow span{width:58px;color:#66788c;font-weight:600}
+  .skyrow button{border:1px solid #d7dee6;background:#fff;border-radius:999px;padding:5px 10px;font-size:13px;cursor:pointer;color:inherit}
+  .skyrow button.on{background:#17202b;color:#fff;border-color:#17202b}
+  .skynote{font-size:11px;color:#8794a3;margin-top:4px}
+  body.night .skyrow button{background:#1d2633;border-color:#33404f}
+  body.night .skyrow button.on{background:#f1f4f7;color:#17202b}
+  @media(max-width:700px){ #sky{left:6px;top:78px;right:6px} .skyrow button{padding:4px 8px;font-size:12px} }
   #layers label{display:flex;align-items:center;gap:8px;margin:7px 0;cursor:pointer;color:#3d4f63}
   #layers select{width:100%;margin:2px 0 8px}
   #wx{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
@@ -138,7 +147,7 @@
     </select>
     <button class="ctl" id="aboutBtn">About</button>
     <button class="ctl" id="layersBtn">Layers</button>
-    <button class="ctl" id="rainBtn" title="Weather: sunny / rain / thunderstorm">☀️</button>
+    <button class="ctl" id="rainBtn" title="Day / night and weather">🌗</button>
   </div>
 </header>
 
@@ -148,8 +157,15 @@
   <label><input type="checkbox" id="opt3d" checked> 3D buildings</label>
   <label><input type="checkbox" id="optStops" checked> Stops &amp; tram lines</label>
   <label><input type="checkbox" id="optLandmarks" checked> Landmarks</label>
-  <label><input type="checkbox" id="optDark"> Dark mode</label>
   <label><input type="checkbox" id="optShadows" checked> Shadows</label>
+</section>
+
+<section class="panel" id="sky">
+  <div class="skyrow"><span>Light</span>
+    <button data-light="day">☀️ Day</button><button data-light="night">🌙 Night</button><button data-light="auto">🌗 Auto</button></div>
+  <div class="skyrow"><span>Weather</span>
+    <button data-wx="sun">Clear</button><button data-wx="rain">🌧 Rain</button><button data-wx="storm">⛈ Storm</button></div>
+  <div class="skynote">Auto follows the clock: sunrise, sunset and night.</div>
 </section>
 
 <div class="panel" id="modes">
@@ -583,7 +599,7 @@ const vehicleLayer = {
 
 /* ---------- sun, night, shadows and weather (driven by the replay clock) ---------- */
 const WEATHERS = ["sun", "rain", "storm"], WEATHER_ICON = {sun:"☀️", rain:"🌧", storm:"⛈"};
-state.weather = "sun"; state.opts.shadows = true; state.opts.dark = false;
+state.weather = "sun"; state.light = "auto"; state.opts.shadows = true; state.opts.dark = false;
 const atm = {alt:20, az:180, day:1, night:0, golden:0, wet:0, shadow:0, k:1, sx:0, sy:0, lightsOn:false, windows:0};
 let atmLast = {};
 const smoothstep = (a, b, x) => { const t = clamp((x - a)/(b - a), 0, 1); return t*t*(3 - 2*t); };
@@ -613,7 +629,7 @@ function setPaint(layer, prop, val){
   map.setPaintProperty(layer, prop, val);
 }
 function updateAtmosphere(){
-  const sp = sunPosition(state.t);
+  const sp = state.light === "day" ? {alt:35, az:195} : state.light === "night" ? {alt:-15, az:0} : sunPosition(state.t);
   const wet = {sun:0, rain:0.65, storm:1}[state.weather];
   const alt = sp.alt, rad = Math.PI/180;
   const day = smoothstep(-7, 4, alt), night = 1 - day;
@@ -1738,17 +1754,26 @@ $("optStops").onchange = e => {
   if (e.target.checked) addMapLayers();
 };
 $("optLandmarks").onchange = e => { state.opts.landmarks = e.target.checked; updateLandmarks(); };
+// Sky menu: light (day / night / auto = follow the clock) and weather
+function updateSkyUI(){
+  for (const b of document.querySelectorAll("#sky [data-light]")) b.classList.toggle("on", b.dataset.light === state.light);
+  for (const b of document.querySelectorAll("#sky [data-wx]")) b.classList.toggle("on", b.dataset.wx === state.weather);
+  const light = {day:"☀️", night:"🌙", auto:"🌗"}[state.light];
+  $("rainBtn").textContent = light + (state.weather === "sun" ? "" : WEATHER_ICON[state.weather]);
+}
 $("rainBtn").onclick = () => {
-  state.weather = WEATHERS[(WEATHERS.indexOf(state.weather) + 1) % WEATHERS.length];
-  $("rainBtn").textContent = WEATHER_ICON[state.weather];
-  nextBolt = performance.now() + 1500;
-  atmDirty = true; repaint();
+  const p = $("sky"); p.style.display = p.style.display === "block" ? "none" : "block";
+  $("layers").style.display = "none"; $("about").style.display = "none";
+  updateSkyUI();
 };
-$("optDark").onchange = e => {
-  state.opts.dark = e.target.checked;
-  setBaseStyle(state.opts.dark ? "dark" : "colour");
-  atmLast = {}; atmDirty = true;
-};
+for (const b of document.querySelectorAll("#sky [data-light]"))
+  b.onclick = () => { state.light = b.dataset.light; updateSkyUI(); atmDirty = true; repaint(); };
+for (const b of document.querySelectorAll("#sky [data-wx]"))
+  b.onclick = () => { state.weather = b.dataset.wx; nextBolt = performance.now() + 1500; updateSkyUI(); atmDirty = true; repaint(); };
+document.addEventListener("pointerdown", e => {
+  if (!$("sky").contains(e.target) && e.target.id !== "rainBtn") $("sky").style.display = "none";
+});
+updateSkyUI();
 $("optShadows").onchange = e => { state.opts.shadows = e.target.checked; atmDirty = true; repaint(); };
 $("modeTram").onclick = () => { state.showTram=!state.showTram; $("modeTram").classList.toggle("off",!state.showTram); lastVehRender = 0; repaint(); };
 $("modeBus").onclick  = () => { state.showBus=!state.showBus;  $("modeBus").classList.toggle("off",!state.showBus); lastVehRender = 0; repaint(); };
