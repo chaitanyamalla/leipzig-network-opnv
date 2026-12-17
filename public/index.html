@@ -145,7 +145,7 @@
   <label><input type="checkbox" id="opt3d" checked> 3D buildings</label>
   <label><input type="checkbox" id="optStops" checked> Stops &amp; tram lines</label>
   <label><input type="checkbox" id="optLandmarks" checked> Landmarks</label>
-  <label><input type="checkbox" id="optLight" checked> Sun &amp; night lighting</label>
+  <label><input type="checkbox" id="optDark"> Dark mode</label>
   <label><input type="checkbox" id="optShadows" checked> Shadows</label>
 </section>
 
@@ -266,6 +266,11 @@ const map = new maplibregl.Map({
   attributionControl:{compact:true}, fadeDuration:0,
 });
 map.addControl(new maplibregl.NavigationControl({visualizePitch:true}), "bottom-right");
+// your location: blue dot + button that brings you back to it, like Google Maps
+const geolocate = new maplibregl.GeolocateControl({
+  positionOptions:{enableHighAccuracy:true}, trackUserLocation:true, showUserHeading:true,
+  showAccuracyCircle:true, fitBoundsOptions:{maxZoom:16.5}});
+map.addControl(geolocate, "bottom-right");
 
 /* ---------- 3D vehicle models (Three.js instanced boxes) ---------- */
 // Stylised low-poly models, dimensions in metres, forward = +X, up = +Z.
@@ -553,7 +558,7 @@ const vehicleLayer = {
 
 /* ---------- sun, night, shadows and weather (driven by the replay clock) ---------- */
 const WEATHERS = ["sun", "rain", "storm"], WEATHER_ICON = {sun:"☀️", rain:"🌧", storm:"⛈"};
-state.weather = "sun"; state.opts.lighting = true; state.opts.shadows = true;
+state.weather = "sun"; state.opts.shadows = true; state.opts.dark = false;
 const atm = {alt:20, az:180, day:1, night:0, golden:0, wet:0, shadow:0, k:1, sx:0, sy:0, lightsOn:false, windows:0};
 let atmLast = {};
 const smoothstep = (a, b, x) => { const t = clamp((x - a)/(b - a), 0, 1); return t*t*(3 - 2*t); };
@@ -583,7 +588,7 @@ function setPaint(layer, prop, val){
   map.setPaintProperty(layer, prop, val);
 }
 function updateAtmosphere(){
-  const sp = state.opts.lighting ? sunPosition(state.t) : {alt:24, az:200};
+  const sp = sunPosition(state.t);
   const wet = {sun:0, rain:0.65, storm:1}[state.weather];
   const alt = sp.alt, rad = Math.PI/180;
   const day = smoothstep(-7, 4, alt), night = 1 - day;
@@ -592,17 +597,20 @@ function updateAtmosphere(){
   Object.assign(atm, {alt, az:sp.az, day, night, golden, wet, k,
     shadow: state.opts.shadows && wet === 0 ? smoothstep(1, 7, alt) : 0,
     sx: -Math.sin(sp.az*rad)*k, sy: Math.cos(sp.az*rad)*k,
-    lightsOn: night > 0.45 || wet > 0.9, windows: smoothstep(0.3, 0.8, night)});
+    lightsOn: night > 0.45 || wet > 0.9 || state.opts.dark, windows: Math.max(smoothstep(0.3, 0.8, night), state.opts.dark ? 0.6 : 0)});
   const r3 = v => Math.round(v*1000)/1000;
-  setPaint("tint-night", "fill-opacity", r3(0.6*night));
-  setPaint("tint-warm", "fill-opacity", r3(0.08*golden*(1 - wet)));
+  const dark = state.opts.dark;          // dark map: no time-of-day tint on top of it
+  setPaint("tint-night", "fill-opacity", dark ? 0 : r3(0.6*night));
+  setPaint("tint-warm", "fill-opacity", dark ? 0 : r3(0.08*golden*(1 - wet)));
   setPaint("tint-weather", "fill-opacity", r3((wet > 0.9 ? 0.36 : 0.24*wet/0.65)*(0.45 + 0.55*day)));
   let b = mixRGB(rgbOf("#ddd3c2"), rgbOf("#f1d6b4"), golden*0.5);
   b = mixRGB(b, rgbOf("#3b4258"), night*0.9);
   b = mixRGB(b, rgbOf("#9a9894"), wet*0.5);
+  if (dark) b = mixRGB(rgbOf("#333a4a"), rgbOf("#262c38"), night);
   setPaint("3d-buildings", "fill-extrusion-color", css(b));
   let w = mixRGB(rgbOf("#35a7e8"), rgbOf("#5f7d93"), wet*0.6);
   w = mixRGB(w, rgbOf("#123a5c"), night);
+  if (dark) w = rgbOf("#14304a");
   setPaint("water-colour", "fill-color", css(w));
   let lc = mixRGB([255,255,255], rgbOf("#ffd9b0"), golden*0.6);
   lc = mixRGB(lc, rgbOf("#9fb3e0"), night);
@@ -620,7 +628,7 @@ function updateAtmosphere(){
       try { map.setSky({"sky-color":css(sky), "horizon-color":css(hor), "fog-color":css(hor),
                         "sky-horizon-blend":0.6, "horizon-fog-blend":0.6, "fog-ground-blend":0.85}); } catch(e){} }
   }
-  document.body.classList.toggle("night", night > 0.55);
+  document.body.classList.toggle("night", dark || night > 0.55);
   maybeRebuildShadows();
   repaint();
 }
@@ -1069,8 +1077,17 @@ function addMapLayers(){
   }
   if (!map.getLayer("vehicles-3d")) map.addLayer(vehicleLayer);
   else map.moveLayer("vehicles-3d");     // keep vehicles above every line layer
+  sinkUnderBuildings();
   atmLast = {}; atmDirty = true;
   updateLandmarks();
+}
+// Everything drawn on the ground goes below the 3D buildings, so a building in front
+// hides the tram lines and stop dots behind it (as in reality).
+const GROUND_LAYERS = ["city-boundary","tunnel-line","sbahn-lines","tram-lines","stops-hit","stops",
+                       "route-casing","route-line","route-stops"];
+function sinkUnderBuildings(){
+  const under = map.getLayer("3d-buildings") ? "3d-buildings" : (map.getLayer("vehicles-3d") ? "vehicles-3d" : undefined);
+  for (const id of GROUND_LAYERS) if (map.getLayer(id)) map.moveLayer(id, under);
 }
 function updateLandmarks(){
   for (const m of landmarkMarkers) m.remove();
@@ -1085,8 +1102,8 @@ function updateLandmarks(){
 }
 function setBaseStyle(name){
   state.opts.style = name;
-  map.setStyle(STYLES[name]);
   map.once("style.load", addMapLayers);
+  map.setStyle(STYLES[name], {diff:false});   // full reload, so our own layers get re-added
 }
 
 map.on("zoom", () => document.body.classList.toggle("zoomed-out", map.getZoom() < 12.6));
@@ -1559,7 +1576,13 @@ function tick(ts){
     map.setPaintProperty("river-flow", "line-dasharray",
       [[1.6,1.6],[1.2,0.4,0.4,1.2],[0.8,0.8,0.8,0.8],[0.4,1.2,1.2,0.4]][phase]);
   }
-  if (state.data && (ts - lastAtm > 200 || atmDirty)){ lastAtm = ts; atmDirty = false; updateAtmosphere(); }
+  if (state.data && (ts - lastAtm > 200 || atmDirty)){
+    lastAtm = ts;
+    if (map.isStyleLoaded()){              // not while a new map style is still loading
+      atmDirty = false;
+      try { updateAtmosphere(); } catch (e) { atmDirty = true; console.warn(e); }
+    }
+  }
   drawWeather(ts, dt);
   requestAnimationFrame(tick);
 }
@@ -1610,8 +1633,7 @@ function select(trip){
     feats.push({type:"Feature",geometry:{type:"Point",coordinates:[s[2],s[3]]},properties:{color}});
   const src = map.getSource("route-line");
   if (src) src.setData({type:"FeatureCollection",features:feats});
-  for (const id of ["route-casing","route-line","route-stops"])
-    if (map.getLayer(id)) map.moveLayer(id, map.getLayer("vehicles-3d") ? "vehicles-3d" : undefined);
+  sinkUnderBuildings();
   $("card").style.display = "block";
   const pos = positionNow(trip);
   if (pos) updateCard(trip, pos);
@@ -1697,7 +1719,11 @@ $("rainBtn").onclick = () => {
   nextBolt = performance.now() + 1500;
   atmDirty = true; repaint();
 };
-$("optLight").onchange = e => { state.opts.lighting = e.target.checked; atmDirty = true; repaint(); };
+$("optDark").onchange = e => {
+  state.opts.dark = e.target.checked;
+  setBaseStyle(state.opts.dark ? "dark" : "colour");
+  atmLast = {}; atmDirty = true;
+};
 $("optShadows").onchange = e => { state.opts.shadows = e.target.checked; atmDirty = true; repaint(); };
 $("modeTram").onclick = () => { state.showTram=!state.showTram; $("modeTram").classList.toggle("off",!state.showTram); lastVehRender = 0; repaint(); };
 $("modeBus").onclick  = () => { state.showBus=!state.showBus;  $("modeBus").classList.toggle("off",!state.showBus); lastVehRender = 0; repaint(); };
