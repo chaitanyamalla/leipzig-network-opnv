@@ -1055,19 +1055,25 @@ function addMapLayers(){
   if (map.getLayer("building-3d"))
     map.setLayoutProperty("building-3d", "visibility", "none");
   const hasVector = !!map.getSource("openmaptiles");
-  if (hasVector && state.opts.water && !map.getLayer("water-colour")){
+  // Our water colour and flowing rivers sit just above the map's own water and below
+  // its roads and bridges (so bridges stay on top of the river). Raster maps already
+  // contain bridges in the image, so the water overlay is skipped there.
+  const rasterBase = base.some(l => l.type === "raster");
+  const waterBefore = base.find(l => ["transportation","transportation_name","building","aeroway","housenumber","poi"]
+                                       .includes(l["source-layer"]) || /road|bridge|tunnel|highway|rail/i.test(l.id))?.id || labelLayer;
+  if (hasVector && !rasterBase && state.opts.water && !map.getLayer("water-colour")){
     map.addLayer({id:"water-colour", type:"fill", source:"openmaptiles",
       "source-layer":"water",
       paint:{"fill-color": state.opts.night ? "#144a73" : "#35a7e8",
-             "fill-opacity":0.78}}, labelLayer);
+             "fill-opacity":0.78}}, waterBefore);
   }
-  if (hasVector && state.opts.rivers && !map.getLayer("river-flow")){
+  if (hasVector && !rasterBase && state.opts.rivers && !map.getLayer("river-flow")){
     map.addLayer({id:"river-flow", type:"line", source:"openmaptiles",
       "source-layer":"waterway",
       paint:{"line-color":"#8fdcff",
              "line-width":["interpolate",["linear"],["zoom"],13,1.2,16,3.2],
              "line-opacity":0.9, "line-dasharray":[1.6,1.6]},
-      layout:{"line-cap":"round"}}, labelLayer);
+      layout:{"line-cap":"round"}}, waterBefore);
   }
   if (hasVector && state.opts.buildings3d && !map.getLayer("3d-buildings")){
     map.addLayer({
