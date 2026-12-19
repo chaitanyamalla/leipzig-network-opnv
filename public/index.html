@@ -1706,7 +1706,7 @@ function updateAtmosphere(){
   // snow cover: open land, parks, yards and fields white (drawn under the roads, so streets stay grey)
   const snowCol = css(mixRGB(rgbOf("#f5f8fb"), rgbOf("#bac6d5"), night*0.75)), snowOp = r3(snow*(0.86 - 0.1*night));
   for (const sl of ["landcover", "landuse", "park"]){ setPaint("snow-" + sl, "fill-color", snowCol); setPaint("snow-" + sl, "fill-opacity", snowOp); }
-  let b = mixRGB(rgbOf("#ddd3c2"), rgbOf("#f1d6b4"), golden*0.5);
+  let b = cleanOn() ? mixRGB(rgbOf("#e2e4e8"), rgbOf("#efdfca"), golden*0.4) : mixRGB(rgbOf("#ddd3c2"), rgbOf("#f1d6b4"), golden*0.5);
   b = mixRGB(b, rgbOf("#4b5570"), night*0.85);
   b = mixRGB(b, rgbOf("#9a9894"), wet*0.3);
   b = mixRGB(b, rgbOf("#f2f5f8"), snow*(0.85 - 0.3*night));         // snow on the roofs
@@ -2415,10 +2415,10 @@ let landmarkMarkers = [];
 // Near-white land, soft grey-blue roads without dark outlines, pale green parks, light blue
 // water, few labels and icons. Applied to the Liberty style's own layers; the original values
 // are kept so "Layers > Clean map" can switch back to the classic look.
-const CLEAN_ROADS = {motorway:"#c4cdd8", trunk_primary:"#c9d2dc", secondary_tertiary:"#d1d9e2", minor:"#dce2e9",
-                     street:"#dce2e9", link:"#d1d9e2", service_track:"#e3e8ee"};
+const CLEAN_ROADS = {motorway:"#fbe3a1", trunk_primary:"#ffffff", secondary_tertiary:"#ffffff", minor:"#ffffff",
+                     street:"#ffffff", link:"#ffffff", service_track:"#fbfcfd"};
 const CLEAN_RULES = [
-  [/^background$/, {"background-color":"#f4f5f6"}],
+  [/^background$/, {"background-color":"#eef0f2"}],
   [/^natural_earth$/, null, {visibility:"none"}],
   [/^park$/, {"fill-color":"#d5ecca", "fill-opacity":0.9}],
   [/^park_outline$/, null, {visibility:"none"}],
@@ -2437,13 +2437,15 @@ const CLEAN_RULES = [
   [/^aeroway_fill$/, {"fill-color":"#e8ebee"}],
   [/^aeroway_(runway|taxiway)$/, {"line-color":"#d6dbe1"}],
   [/^road_area_pattern$/, null, {visibility:"none"}],
-  [/^(road|tunnel)_.*_casing$/, null, {visibility:"none"}],
+  [/^tunnel_.*_casing$/, null, {visibility:"none"}],
+  [/^road_motorway.*_casing$/, {"line-color":"#efc56a"}],
+  [/^road_(?!motorway).*_casing$/, {"line-color":"#d3d9e0"}],
   [/^bridge_.*_casing$/, {"line-color":"#c3cbd4"}],
   [/_hatching$/, null, {visibility:"none"}],
   [/^(road|bridge|tunnel)_(major|transit)_rail$/, {"line-color":"#c9cfd6"}],
   [/^road_one_way_arrow/, null, {visibility:"none"}],
   [/^(road|bridge|tunnel)_path_pedestrian$/, {"line-color":"#e3e7ec"}],
-  [/^building$/, {"fill-color":"#e7e8ea", "fill-outline-color":"#dcdee1"}],
+  [/^building$/, {"fill-color":"#e3e5e8", "fill-outline-color":"#d6d9dd"}],
   [/^boundary_/, {"line-color":"#c7ccd3"}],
   [/^highway-name-/, {"text-color":"#5f6b78", "text-halo-color":"#ffffff", "text-halo-width":1.6}],
   [/^(highway-shield|road_shield)/, null, {visibility:"none"}],
@@ -2454,7 +2456,7 @@ const CLEAN_RULES = [
 for (const [k, c] of Object.entries(CLEAN_ROADS))
   CLEAN_RULES.push([new RegExp(`^(road|bridge)_${k}$`), {"line-color":c}],
                    [new RegExp(`^tunnel_${k}$`), {"line-color":"#e6eaef"}]);
-CLEAN_RULES.push([/^(road|bridge)_(street|minor)$/, {"line-color":"#dce2e9"}], [/^(road|bridge)_motorway_link$/, {"line-color":"#c9d2dc"}]);
+CLEAN_RULES.push([/^(road|bridge)_(street|minor)$/, {"line-color":"#ffffff"}], [/^(road|bridge)_motorway_link$/, {"line-color":"#fbe3a1"}]);
 const CLEAN_SAVED = new Map();                     // layer id -> the style's own values
 function cleanBaseIsLiberty(){ return !!(map.getLayer("landuse_residential") && map.getLayer("road_minor_casing") && map.getLayer("highway-name-minor")); }
 function cleanOn(){ return state.opts.clean !== false && cleanBaseIsLiberty(); }
