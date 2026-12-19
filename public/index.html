@@ -1706,7 +1706,7 @@ function updateAtmosphere(){
   // snow cover: open land, parks, yards and fields white (drawn under the roads, so streets stay grey)
   const snowCol = css(mixRGB(rgbOf("#f5f8fb"), rgbOf("#bac6d5"), night*0.75)), snowOp = r3(snow*(0.86 - 0.1*night));
   for (const sl of ["landcover", "landuse", "park"]){ setPaint("snow-" + sl, "fill-color", snowCol); setPaint("snow-" + sl, "fill-opacity", snowOp); }
-  let b = cleanOn() ? mixRGB(rgbOf("#e2e4e8"), rgbOf("#efdfca"), golden*0.4) : mixRGB(rgbOf("#ddd3c2"), rgbOf("#f1d6b4"), golden*0.5);
+  let b = cleanOn() ? mixRGB(rgbOf("#f0f1f4"), rgbOf("#f3e4d0"), golden*0.4) : mixRGB(rgbOf("#ddd3c2"), rgbOf("#f1d6b4"), golden*0.5);
   b = mixRGB(b, rgbOf("#4b5570"), night*0.85);
   b = mixRGB(b, rgbOf("#9a9894"), wet*0.3);
   b = mixRGB(b, rgbOf("#f2f5f8"), snow*(0.85 - 0.3*night));         // snow on the roofs
