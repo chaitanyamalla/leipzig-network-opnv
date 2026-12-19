@@ -12,7 +12,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
-      - run: pip install playwright && python -m playwright install --with-deps chromium
+      - run: pip install playwright pillow && python -m playwright install --with-deps chromium
       - run: python scripts/shots.py shots
+        env: {SHOTS_TO_LOG: "1"}
       - uses: actions/upload-artifact@v4
         with: {name: shots, path: shots/}

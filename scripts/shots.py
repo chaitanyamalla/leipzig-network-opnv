@@ -33,3 +33,16 @@ try:
         b.close()
 finally:
     srv.terminate()
+
+# Also print the pictures into the job log (small JPEGs, base64) - for reading them without artifacts
+if os.environ.get("SHOTS_TO_LOG"):
+    import base64, glob, io
+    from PIL import Image
+    for f in sorted(glob.glob(f"{out}/*.png")):
+        im = Image.open(f).convert("RGB")
+        if im.width > 820: im = im.resize((im.width//2, im.height//2))
+        buf = io.BytesIO(); im.save(buf, "JPEG", quality=72)
+        print(f"SHOT-BEGIN {os.path.basename(f)[:-4]}")
+        b64 = base64.b64encode(buf.getvalue()).decode()
+        for i in range(0, len(b64), 4000): print("SHOT-DATA " + b64[i:i+4000])
+        print("SHOT-END")
